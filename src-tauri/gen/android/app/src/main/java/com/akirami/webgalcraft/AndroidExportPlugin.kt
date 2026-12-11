@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 import java.io.FileInputStream
@@ -16,21 +17,22 @@ import java.util.concurrent.Executors
 private const val EXPORT_BUFFER_SIZE = 64 * 1024
 
 @InvokeArg
-private class ExportPublishArgs {
+internal class ExportPublishArgs {
   lateinit var exportSessionId: String
   lateinit var suggestedFileName: String
 }
 
 @InvokeArg
-private class ExportSessionArgs {
+internal class ExportSessionArgs {
   lateinit var exportSessionId: String
 }
 
 @InvokeArg
-private class PublishedUriArgs {
+internal class PublishedUriArgs {
   lateinit var contentUri: String
 }
 
+@TauriPlugin
 class AndroidExportPlugin(private val activity: Activity) : Plugin(activity) {
   private val executor = Executors.newSingleThreadExecutor()
   private val sessions = AndroidExportSessionStore(activity)

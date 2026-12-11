@@ -1,16 +1,22 @@
+import '~/__tests__/mocks/i18n'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createTestEngine, createTestGame } from '~/__tests__/factories'
+import { OFFICIAL_WEBGAL_ENGINE_ID, OFFICIAL_WEBGAL_ENGINE_NAME } from '~/domain/engine/official-release'
 import { AbsPath } from '~/domain/path'
 import { engineManager, evaluateEngineEditorCompatibility } from '~/services/engine-manager'
+import { useManagedImportStore } from '~/stores/managed-import'
 import { AppError } from '~/types/errors'
 
 import type { Platform } from '@tauri-apps/plugin-os'
+import type { OfficialEngineRelease } from '~/domain/engine/official-release'
 
 const {
   addMock,
+  appCacheDirMock,
   copyDirectoryWithProgressMock,
   deleteFileMock,
+  downloadOfficialEngineMock,
   engineGetMock,
   enginesDeleteMock,
   engineWhereFilterFirstMock,
@@ -37,8 +43,10 @@ const {
   platformMock,
 } = vi.hoisted(() => ({
   addMock: vi.fn(),
+  appCacheDirMock: vi.fn(),
   copyDirectoryWithProgressMock: vi.fn(),
   deleteFileMock: vi.fn(),
+  downloadOfficialEngineMock: vi.fn(),
   engineGetMock: vi.fn(),
   enginesDeleteMock: vi.fn(),
   engineWhereFilterFirstMock: vi.fn(),
@@ -68,6 +76,11 @@ const {
   platformMock: vi.fn((): Platform => 'windows'),
 }))
 
+vi.mock(import('@tauri-apps/api/path'), async importOriginal => ({
+  ...await importOriginal(),
+  appCacheDir: appCacheDirMock,
+}))
+
 vi.mock('@tauri-apps/plugin-os', () => ({
   platform: platformMock,
 }))
@@ -84,11 +97,16 @@ vi.mock('@tauri-apps/plugin-log', () => ({
   attachConsole: vi.fn(),
 }))
 
-vi.mock('~/commands/engine', () => ({
-  engineCmds: {
-    readEngineManifest: readEngineManifestMock,
-  },
-}))
+vi.mock(import('~/commands/engine'), async (importOriginal) => {
+  const { engineCmds } = await importOriginal()
+  return {
+    engineCmds: {
+      ...engineCmds,
+      downloadOfficialEngine: downloadOfficialEngineMock,
+      readEngineManifest: readEngineManifestMock,
+    },
+  }
+})
 
 vi.mock('~/commands/fs', () => ({
   fsCmds: {
@@ -136,8 +154,10 @@ vi.mock('~/stores/storage-settings', () => ({
 describe('engineManager', () => {
   beforeEach(() => {
     addMock.mockReset()
+    appCacheDirMock.mockReset()
     copyDirectoryWithProgressMock.mockReset()
     deleteFileMock.mockReset()
+    downloadOfficialEngineMock.mockReset()
     engineGetMock.mockReset()
     enginesDeleteMock.mockReset()
     engineWhereFilterFirstMock.mockReset()
@@ -194,6 +214,31 @@ describe('engineManager', () => {
     gamesToArrayMock.mockResolvedValue([])
     readProjectConfigMock.mockResolvedValue({ version: 1 })
     existsMock.mockResolvedValue(false)
+  })
+
+  it('安装未通过校验且暂存清理失败时仍保留原错误并允许重试', async () => {
+    const release: OfficialEngineRelease = {
+      assetName: 'WebGAL-4.6.7-web.zip',
+      assetUrl: 'https://github.com/OpenWebGAL/WebGAL/releases/download/4.6.7/WebGAL-4.6.7-web.zip',
+      engineId: OFFICIAL_WEBGAL_ENGINE_ID,
+      name: OFFICIAL_WEBGAL_ENGINE_NAME,
+      releaseUrl: 'https://github.com/OpenWebGAL/WebGAL/releases/tag/4.6.7',
+      sha256: 'a'.repeat(64),
+      version: '4.6.7',
+    }
+    const staging = '/app/cache/official-engine-downloads/4.6.7'
+    const cleanupError = new Error('cache removal failed')
+    appCacheDirMock.mockResolvedValue('/app/cache')
+    downloadOfficialEngineMock.mockResolvedValue(release)
+    validateDirectoryStructureMock.mockResolvedValue(false)
+    deleteFileMock.mockResolvedValue(undefined).mockRejectedValueOnce(cleanupError)
+    const store = useManagedImportStore()
+
+    await expect(engineManager.installOfficialEngine(release)).rejects.toMatchObject({ code: 'INVALID_STRUCTURE' })
+
+    expect(deleteFileMock).toHaveBeenCalledWith(staging, true)
+    expect(store.progress).toBeUndefined()
+    await expect(engineManager.installOfficialEngine(release)).rejects.toMatchObject({ code: 'INVALID_STRUCTURE' })
   })
 
   it('validateEngine 在目录结构有效时返回 true', async () => {

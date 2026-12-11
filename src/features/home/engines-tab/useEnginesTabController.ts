@@ -104,21 +104,18 @@ export function useEnginesTabController(options: UseEnginesTabControllerOptions)
     if (officialStatus.value === 'installing') {
       return
     }
+    const release = officialReleases.value.find(item => item.version === version)
+    if (!release) {
+      return
+    }
 
     officialStatus.value = 'installing'
     try {
-      const result = await engineManager.installOfficialEngine(version)
-      if (!officialReleases.value.some(release => release.version === result.release.version)) {
-        officialReleaseCacheStore.replaceReleases([
-          ...officialReleaseCacheStore.releases,
-          result.release,
-        ], officialReleaseCacheStore.latestVersion ?? result.release.version)
-        officialReleases.value = filterSupportedOfficialEngineReleases(officialReleaseCacheStore.releases)
-      }
+      const result = await engineManager.installOfficialEngine(release)
       officialStatus.value = 'ready'
       toast.success(result.alreadyRegistered
         ? options.t('home.engines.official.alreadyInstalled')
-        : options.t('home.engines.official.installSuccess', { version: result.release.version }))
+        : options.t('home.engines.official.installSuccess', { version }))
     } catch (error) {
       officialStatus.value = officialReleases.value.length > 0 ? 'ready' : 'error'
       if (error instanceof AppError && error.code === 'CANCELLED') {
