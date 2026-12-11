@@ -82,31 +82,31 @@ private data class ImportSession(
 }
 
 @InvokeArg
-private class OperationArgs {
+internal class OperationArgs {
   var kind: String? = null
   var existingGameId: String? = null
 }
 
 @InvokeArg
-private class SelectArgs {
+internal class SelectArgs {
   lateinit var kind: String
   var operation: OperationArgs? = null
   var onProgress: Channel? = null
 }
 
 @InvokeArg
-private class SessionArgs {
+internal class SessionArgs {
   lateinit var sessionId: String
 }
 
 @InvokeArg
-private class PublishArgs {
+internal class PublishArgs {
   lateinit var sessionId: String
   lateinit var finalRelativePath: String
 }
 
 @InvokeArg
-private class CommitArgs {
+internal class CommitArgs {
   lateinit var sessionId: String
   lateinit var resourceId: String
 }
@@ -175,7 +175,7 @@ class ResourceImportPlugin(private val activity: Activity) : Plugin(activity) {
 
     if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
       deleteSession(pending.session)
-      invoke.resolve(JSObject().apply { put("kind", "cancelled") })
+      invoke.resolve(JSObject().put("kind", "cancelled"))
       return
     }
 
@@ -206,7 +206,7 @@ class ResourceImportPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (error: CopyCancelledException) {
         val cleanupError = runCatching { cleanupSession(pending.session) }.exceptionOrNull()
         if (cleanupError == null) {
-          invoke.resolve(JSObject().apply { put("kind", "cancelled") })
+          invoke.resolve(JSObject().put("kind", "cancelled"))
         } else {
           invoke.reject("import cancelled but cleanup is incomplete", "ROLLBACK_FAILED")
         }

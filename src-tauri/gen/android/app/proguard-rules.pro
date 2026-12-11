@@ -19,10 +19,3 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
-
-# Tauri's consumer rule covers public classes only. Our Kotlin file-private
-# arguments are deserialized by Jackson using their constructors and field names.
--keep @app.tauri.annotation.InvokeArg class com.akirami.webgalcraft.** {
-    <init>();
-    <fields>;
-}
