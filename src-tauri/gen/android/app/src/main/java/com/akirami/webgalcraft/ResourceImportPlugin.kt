@@ -175,7 +175,7 @@ class ResourceImportPlugin(private val activity: Activity) : Plugin(activity) {
 
     if (result.resultCode != Activity.RESULT_OK || result.data?.data == null) {
       deleteSession(pending.session)
-      invoke.resolveObject(mapOf("kind" to "cancelled"))
+      invoke.resolve(JSObject().apply { put("kind", "cancelled") })
       return
     }
 
@@ -206,7 +206,7 @@ class ResourceImportPlugin(private val activity: Activity) : Plugin(activity) {
       } catch (error: CopyCancelledException) {
         val cleanupError = runCatching { cleanupSession(pending.session) }.exceptionOrNull()
         if (cleanupError == null) {
-          invoke.resolveObject(mapOf("kind" to "cancelled"))
+          invoke.resolve(JSObject().apply { put("kind", "cancelled") })
         } else {
           invoke.reject("import cancelled but cleanup is incomplete", "ROLLBACK_FAILED")
         }
