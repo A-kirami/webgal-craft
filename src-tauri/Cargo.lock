@@ -8033,6 +8033,7 @@ dependencies = [
  "tower-http 0.7.1",
  "trash",
  "webgal-game-runtime",
+ "webpki-root-certs",
  "zip 8.6.0",
 ]
 

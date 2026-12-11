@@ -275,11 +275,24 @@ fn resolve_official_asset_url(
     Ok(proxied_url)
 }
 
+fn official_engine_http_client() -> Result<reqwest::ClientBuilder, reqwest::Error> {
+    let builder = reqwest::Client::builder().user_agent("WebGALCraft engine manager");
+    #[cfg(target_os = "android")]
+    let builder = {
+        // Official engine requests use public HTTPS endpoints. Use a bundled trust store
+        // so certificate verification does not depend on Android JNI initialization.
+        let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+            .iter()
+            .map(|cert| reqwest::Certificate::from_der(cert.as_ref()))
+            .collect::<Result<Vec<_>, _>>()?;
+        builder.tls_certs_only(roots)
+    };
+    Ok(builder)
+}
+
 async fn request_official_release_endpoint(endpoint: &str) -> AppResult<reqwest::Response> {
-    let client = reqwest::Client::builder()
-        .user_agent("WebGALCraft engine manager")
-        .timeout(OFFICIAL_ENGINE_NETWORK_TIMEOUT)
-        .build()
+    let client = official_engine_http_client()
+        .and_then(|builder| builder.timeout(OFFICIAL_ENGINE_NETWORK_TIMEOUT).build())
         .map_err(|error| AppError::Server(format!("无法初始化官方引擎服务: {error}")))?;
     let response = client
         .get(endpoint)
@@ -482,11 +495,13 @@ async fn download_official_engine_into(
     on_progress: &Channel<OfficialEngineDownloadProgress>,
     cancellation: &mut watch::Receiver<bool>,
 ) -> AppResult<()> {
-    let client = reqwest::Client::builder()
-        .user_agent("WebGALCraft engine manager")
-        .connect_timeout(OFFICIAL_ENGINE_NETWORK_TIMEOUT)
-        .read_timeout(OFFICIAL_ENGINE_NETWORK_TIMEOUT)
-        .build()
+    let client = official_engine_http_client()
+        .and_then(|builder| {
+            builder
+                .connect_timeout(OFFICIAL_ENGINE_NETWORK_TIMEOUT)
+                .read_timeout(OFFICIAL_ENGINE_NETWORK_TIMEOUT)
+                .build()
+        })
         .map_err(|error| AppError::Server(format!("无法初始化官方引擎下载: {error}")))?;
     let response = tokio::select! {
         result = client.get(asset_url).send() => {
