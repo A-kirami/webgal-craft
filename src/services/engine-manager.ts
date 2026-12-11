@@ -1,3 +1,4 @@
+import { appCacheDir } from '@tauri-apps/api/path'
 import { exists } from '@tauri-apps/plugin-fs'
 import sanitize from 'sanitize-filename'
 
@@ -10,6 +11,7 @@ import { OFFICIAL_WEBGAL_ENGINE_NAME } from '~/domain/engine/official-release'
 import { isWebgalEditorRuntimeCompatible, normalizeWebgalRuntimeVersion } from '~/domain/engine/runtime-capabilities'
 import { AbsPath, RelPath } from '~/domain/path'
 import { engineIconPath } from '~/services/platform/app-paths'
+import { fromExternalAbsPath } from '~/services/platform/path-boundary'
 import { isDesktopRuntime } from '~/services/platform/runtime'
 import {
   classifyAvailability,
@@ -793,10 +795,9 @@ async function installOfficialEngine(version: string): Promise<OfficialEngineIns
       })
     }
 
-    const storageSettingsStore = useStorageSettingsStore()
     stagingPath = AbsPath.join(
-      AbsPath.join(AbsPath.from(storageSettingsStore.engineSavePath), RelPath.from('.webgal-downloads')),
-      RelPath.from(sanitizeEnginePathSegment(release.version, '引擎版本')),
+      fromExternalAbsPath(await appCacheDir()),
+      RelPath.append(RelPath.from('official-engine-downloads'), sanitizeEnginePathSegment(release.version, '引擎版本')),
     )
     if (await exists(stagingPath)) {
       await fsCmds.deleteFile(stagingPath, true)
@@ -830,10 +831,12 @@ async function installOfficialEngine(version: string): Promise<OfficialEngineIns
     return { ...imported, release }
   } finally {
     officialEngineInstallCancelRequests.delete(version)
-    if (stagingPath && await exists(stagingPath)) {
-      await fsCmds.deleteFile(stagingPath, true).catch((error) => {
-        logger.warn(`[官方引擎] 清理下载目录失败: ${stagingPath} - ${error}`)
-      })
+    try {
+      if (stagingPath && await exists(stagingPath)) {
+        await fsCmds.deleteFile(stagingPath, true)
+      }
+    } catch (error) {
+      logger.warn(`[官方引擎] 清理下载目录失败: ${stagingPath} - ${error}`)
     }
     managedImportStore.finish()
   }

@@ -8,8 +8,7 @@
       "allow": [
         "$APPDATA/files/documents/WebGALCraft/engines/.import-staging/**",
         "$APPDATA/files/documents/WebGALCraft/games/.import-staging/**",
-        "$APPDATA/files/documents/WebGALCraft/templates/.import-staging/**",
-        "$APPDATA/files/documents/WebGALCraft/engines/.webgal-downloads/**"
+        "$APPDATA/files/documents/WebGALCraft/templates/.import-staging/**"
       ]
     }
   ]

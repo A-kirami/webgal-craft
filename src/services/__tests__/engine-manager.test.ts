@@ -1,16 +1,23 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { createPinia, defineStore, setActivePinia } from 'pinia'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { reactive, toRefs } from 'vue'
 
 import { createTestEngine, createTestGame } from '~/__tests__/factories'
 import { AbsPath } from '~/domain/path'
+import { generalSettingsDefinition } from '~/features/settings/general-settings'
 import { engineManager, evaluateEngineEditorCompatibility } from '~/services/engine-manager'
+import { useManagedImportStore } from '~/stores/managed-import'
 import { AppError } from '~/types/errors'
 
 import type { Platform } from '@tauri-apps/plugin-os'
+import type { OfficialEngineRelease } from '~/domain/engine/official-release'
 
 const {
   addMock,
+  appCacheDirMock,
   copyDirectoryWithProgressMock,
   deleteFileMock,
+  downloadOfficialEngineMock,
   engineGetMock,
   enginesDeleteMock,
   engineWhereFilterFirstMock,
@@ -24,6 +31,7 @@ const {
   existsMock,
   findGamesToArrayMock,
   gamesToArrayMock,
+  getOfficialEngineReleasesMock,
   gameWhereEqualsMock,
   gameWhereMock,
   iconPathMock,
@@ -37,8 +45,10 @@ const {
   platformMock,
 } = vi.hoisted(() => ({
   addMock: vi.fn(),
+  appCacheDirMock: vi.fn(),
   copyDirectoryWithProgressMock: vi.fn(),
   deleteFileMock: vi.fn(),
+  downloadOfficialEngineMock: vi.fn(),
   engineGetMock: vi.fn(),
   enginesDeleteMock: vi.fn(),
   engineWhereFilterFirstMock: vi.fn(),
@@ -52,6 +62,7 @@ const {
   existsMock: vi.fn(),
   findGamesToArrayMock: vi.fn(),
   gamesToArrayMock: vi.fn(),
+  getOfficialEngineReleasesMock: vi.fn(),
   gameWhereEqualsMock: vi.fn(),
   gameWhereMock: vi.fn(),
   iconPathMock: vi.fn(),
@@ -66,6 +77,11 @@ const {
   useStorageSettingsStoreMock: vi.fn(),
   validateDirectoryStructureMock: vi.fn(),
   platformMock: vi.fn((): Platform => 'windows'),
+}))
+
+vi.mock(import('@tauri-apps/api/path'), async importOriginal => ({
+  ...await importOriginal(),
+  appCacheDir: appCacheDirMock,
 }))
 
 vi.mock('@tauri-apps/plugin-os', () => ({
@@ -84,11 +100,25 @@ vi.mock('@tauri-apps/plugin-log', () => ({
   attachConsole: vi.fn(),
 }))
 
-vi.mock('~/commands/engine', () => ({
-  engineCmds: {
-    readEngineManifest: readEngineManifestMock,
-  },
+vi.mock(import('~/stores/general-settings'), () => ({
+  useGeneralSettingsStore: defineStore('general-settings', () => {
+    const theme = $ref<'light' | 'dark' | 'system'>('system')
+    const state = reactive({ ...generalSettingsDefinition.defaults })
+    return { ...toRefs(state), ...$$({ theme }) }
+  }),
 }))
+
+vi.mock(import('~/commands/engine'), async (importOriginal) => {
+  const { engineCmds } = await importOriginal()
+  return {
+    engineCmds: {
+      ...engineCmds,
+      getOfficialEngineReleases: getOfficialEngineReleasesMock,
+      downloadOfficialEngine: downloadOfficialEngineMock,
+      readEngineManifest: readEngineManifestMock,
+    },
+  }
+})
 
 vi.mock('~/commands/fs', () => ({
   fsCmds: {
@@ -136,8 +166,10 @@ vi.mock('~/stores/storage-settings', () => ({
 describe('engineManager', () => {
   beforeEach(() => {
     addMock.mockReset()
+    appCacheDirMock.mockReset()
     copyDirectoryWithProgressMock.mockReset()
     deleteFileMock.mockReset()
+    downloadOfficialEngineMock.mockReset()
     engineGetMock.mockReset()
     enginesDeleteMock.mockReset()
     engineWhereFilterFirstMock.mockReset()
@@ -151,6 +183,7 @@ describe('engineManager', () => {
     existsMock.mockReset()
     findGamesToArrayMock.mockReset()
     gamesToArrayMock.mockReset()
+    getOfficialEngineReleasesMock.mockReset()
     gameWhereEqualsMock.mockReset()
     gameWhereMock.mockReset()
     iconPathMock.mockReset()
@@ -194,6 +227,37 @@ describe('engineManager', () => {
     gamesToArrayMock.mockResolvedValue([])
     readProjectConfigMock.mockResolvedValue({ version: 1 })
     existsMock.mockResolvedValue(false)
+  })
+
+  afterEach(() => setActivePinia(undefined))
+
+  it('从应用缓存下载，清理失败也保留下载错误并允许重试', async () => {
+    setActivePinia(createPinia())
+    const release: OfficialEngineRelease = {
+      assetName: 'WebGAL-4.6.7-web.zip',
+      assetUrl: 'https://github.com/OpenWebGAL/WebGAL/releases/download/4.6.7/WebGAL-4.6.7-web.zip',
+      engineId: 'open-webgal.webgal',
+      name: 'WebGAL',
+      releaseUrl: 'https://github.com/OpenWebGAL/WebGAL/releases/tag/4.6.7',
+      sha256: 'a'.repeat(64),
+      version: '4.6.7',
+    }
+    const staging = '/app/cache/official-engine-downloads/4.6.7'
+    const downloadError = new Error('download connection lost')
+    const cleanupError = new Error(`forbidden path: ${staging}`)
+    appCacheDirMock.mockResolvedValue('/app/cache')
+    getOfficialEngineReleasesMock.mockResolvedValue([release])
+    existsMock.mockResolvedValueOnce(false).mockRejectedValueOnce(cleanupError)
+    downloadOfficialEngineMock.mockRejectedValue(downloadError)
+    const store = useManagedImportStore()
+
+    await expect(engineManager.installOfficialEngine(release.version)).rejects.toBe(downloadError)
+
+    expect(downloadOfficialEngineMock).toHaveBeenCalledWith(release.version, staging, expect.any(Function), '')
+    expect(store.isBusy).toBe(false)
+    expect(store.progress).toBeUndefined()
+    await expect(engineManager.installOfficialEngine(release.version)).rejects.toBe(downloadError)
+    expect(downloadOfficialEngineMock).toHaveBeenCalledTimes(2)
   })
 
   it('validateEngine 在目录结构有效时返回 true', async () => {
