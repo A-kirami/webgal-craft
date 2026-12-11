@@ -7,6 +7,7 @@ import android.net.Uri
 import android.provider.MediaStore
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.Plugin
 import java.io.FileInputStream
@@ -31,6 +32,7 @@ private class PublishedUriArgs {
   lateinit var contentUri: String
 }
 
+@TauriPlugin
 class AndroidExportPlugin(private val activity: Activity) : Plugin(activity) {
   private val executor = Executors.newSingleThreadExecutor()
   private val sessions = AndroidExportSessionStore(activity)

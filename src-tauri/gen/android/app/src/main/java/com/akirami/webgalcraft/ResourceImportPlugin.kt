@@ -9,6 +9,7 @@ import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
+import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
@@ -112,6 +113,7 @@ private class CommitArgs {
 
 private data class PendingPicker(val session: ImportSession, val progress: Channel?)
 
+@TauriPlugin
 class ResourceImportPlugin(private val activity: Activity) : Plugin(activity) {
   private val executor = Executors.newSingleThreadExecutor()
   private val pendingPickers = ConcurrentHashMap<Long, PendingPicker>()
