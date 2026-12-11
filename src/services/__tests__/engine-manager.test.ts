@@ -1,10 +1,9 @@
-import { createPinia, defineStore, setActivePinia } from 'pinia'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { reactive, toRefs } from 'vue'
+import '~/__tests__/mocks/i18n'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createTestEngine, createTestGame } from '~/__tests__/factories'
+import { OFFICIAL_WEBGAL_ENGINE_ID, OFFICIAL_WEBGAL_ENGINE_NAME } from '~/domain/engine/official-release'
 import { AbsPath } from '~/domain/path'
-import { generalSettingsDefinition } from '~/features/settings/general-settings'
 import { engineManager, evaluateEngineEditorCompatibility } from '~/services/engine-manager'
 import { useManagedImportStore } from '~/stores/managed-import'
 import { AppError } from '~/types/errors'
@@ -31,7 +30,6 @@ const {
   existsMock,
   findGamesToArrayMock,
   gamesToArrayMock,
-  getOfficialEngineReleasesMock,
   gameWhereEqualsMock,
   gameWhereMock,
   iconPathMock,
@@ -62,7 +60,6 @@ const {
   existsMock: vi.fn(),
   findGamesToArrayMock: vi.fn(),
   gamesToArrayMock: vi.fn(),
-  getOfficialEngineReleasesMock: vi.fn(),
   gameWhereEqualsMock: vi.fn(),
   gameWhereMock: vi.fn(),
   iconPathMock: vi.fn(),
@@ -100,20 +97,11 @@ vi.mock('@tauri-apps/plugin-log', () => ({
   attachConsole: vi.fn(),
 }))
 
-vi.mock(import('~/stores/general-settings'), () => ({
-  useGeneralSettingsStore: defineStore('general-settings', () => {
-    const theme = $ref<'light' | 'dark' | 'system'>('system')
-    const state = reactive({ ...generalSettingsDefinition.defaults })
-    return { ...toRefs(state), ...$$({ theme }) }
-  }),
-}))
-
 vi.mock(import('~/commands/engine'), async (importOriginal) => {
   const { engineCmds } = await importOriginal()
   return {
     engineCmds: {
       ...engineCmds,
-      getOfficialEngineReleases: getOfficialEngineReleasesMock,
       downloadOfficialEngine: downloadOfficialEngineMock,
       readEngineManifest: readEngineManifestMock,
     },
@@ -183,7 +171,6 @@ describe('engineManager', () => {
     existsMock.mockReset()
     findGamesToArrayMock.mockReset()
     gamesToArrayMock.mockReset()
-    getOfficialEngineReleasesMock.mockReset()
     gameWhereEqualsMock.mockReset()
     gameWhereMock.mockReset()
     iconPathMock.mockReset()
@@ -229,35 +216,29 @@ describe('engineManager', () => {
     existsMock.mockResolvedValue(false)
   })
 
-  afterEach(() => setActivePinia(undefined))
-
-  it('从应用缓存下载，清理失败也保留下载错误并允许重试', async () => {
-    setActivePinia(createPinia())
+  it('安装未通过校验且暂存清理失败时仍保留原错误并允许重试', async () => {
     const release: OfficialEngineRelease = {
       assetName: 'WebGAL-4.6.7-web.zip',
       assetUrl: 'https://github.com/OpenWebGAL/WebGAL/releases/download/4.6.7/WebGAL-4.6.7-web.zip',
-      engineId: 'open-webgal.webgal',
-      name: 'WebGAL',
+      engineId: OFFICIAL_WEBGAL_ENGINE_ID,
+      name: OFFICIAL_WEBGAL_ENGINE_NAME,
       releaseUrl: 'https://github.com/OpenWebGAL/WebGAL/releases/tag/4.6.7',
       sha256: 'a'.repeat(64),
       version: '4.6.7',
     }
     const staging = '/app/cache/official-engine-downloads/4.6.7'
-    const downloadError = new Error('download connection lost')
-    const cleanupError = new Error(`forbidden path: ${staging}`)
+    const cleanupError = new Error('cache removal failed')
     appCacheDirMock.mockResolvedValue('/app/cache')
-    getOfficialEngineReleasesMock.mockResolvedValue([release])
-    existsMock.mockResolvedValueOnce(false).mockRejectedValueOnce(cleanupError)
-    downloadOfficialEngineMock.mockRejectedValue(downloadError)
+    downloadOfficialEngineMock.mockResolvedValue(release)
+    validateDirectoryStructureMock.mockResolvedValue(false)
+    deleteFileMock.mockResolvedValue(undefined).mockRejectedValueOnce(cleanupError)
     const store = useManagedImportStore()
 
-    await expect(engineManager.installOfficialEngine(release.version)).rejects.toBe(downloadError)
+    await expect(engineManager.installOfficialEngine(release)).rejects.toMatchObject({ code: 'INVALID_STRUCTURE' })
 
-    expect(downloadOfficialEngineMock).toHaveBeenCalledWith(release.version, staging, expect.any(Function), '')
-    expect(store.isBusy).toBe(false)
+    expect(deleteFileMock).toHaveBeenCalledWith(staging, true)
     expect(store.progress).toBeUndefined()
-    await expect(engineManager.installOfficialEngine(release.version)).rejects.toBe(downloadError)
-    expect(downloadOfficialEngineMock).toHaveBeenCalledTimes(2)
+    await expect(engineManager.installOfficialEngine(release)).rejects.toMatchObject({ code: 'INVALID_STRUCTURE' })
   })
 
   it('validateEngine 在目录结构有效时返回 true', async () => {

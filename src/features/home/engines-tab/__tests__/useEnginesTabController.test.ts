@@ -10,6 +10,8 @@ import { AppError } from '~/types/errors'
 
 import { useEnginesTabController } from '../useEnginesTabController'
 
+import type { OfficialEngineRelease } from '~/domain/engine/official-release'
+
 const {
   enginesWhereMock,
   importEngineMock,
@@ -252,35 +254,28 @@ describe('useEnginesTabController', () => {
     const cachedRelease = createOfficialRelease('4.6.4')
     useOfficialEngineReleaseCacheStore().replaceReleases([cachedRelease], cachedRelease.version)
 
-    let resolveLatestRelease: ((release: ReturnType<typeof createOfficialRelease>) => void) | undefined
-    const latestReleasePromise = new Promise<ReturnType<typeof createOfficialRelease>>((resolve) => {
-      resolveLatestRelease = resolve
-    })
-    getLatestOfficialEngineReleaseMock.mockReturnValue(latestReleasePromise)
+    const latest = Promise.withResolvers<OfficialEngineRelease>()
+    getLatestOfficialEngineReleaseMock.mockReturnValue(latest.promise)
 
     const installResult = {
       alreadyRegistered: false,
       id: 'official-engine',
-      release: cachedRelease,
     }
-    let resolveInstall: ((result: typeof installResult) => void) | undefined
-    const installPromise = new Promise<typeof installResult>((resolve) => {
-      resolveInstall = resolve
-    })
-    installOfficialEngineMock.mockReturnValue(installPromise)
+    const install = Promise.withResolvers<typeof installResult>()
+    installOfficialEngineMock.mockReturnValue(install.promise)
 
     const controller = createController()
     const refreshPromise = controller.loadOfficialEngineReleases()
     await vi.waitFor(() => expect(getLatestOfficialEngineReleaseMock).toHaveBeenCalledOnce())
 
-    const installOperation = controller.installOfficialEngine('4.6.4')
+    const installOperation = controller.installOfficialEngine(cachedRelease.version)
     expect(controller.officialStatus.value).toBe('installing')
 
-    resolveLatestRelease?.(cachedRelease)
+    latest.resolve(cachedRelease)
     await refreshPromise
     expect(controller.officialStatus.value).toBe('installing')
 
-    resolveInstall?.(installResult)
+    install.resolve(installResult)
     await installOperation
     expect(controller.officialStatus.value).toBe('ready')
   })

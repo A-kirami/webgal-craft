@@ -754,14 +754,11 @@ async function importEngine(enginePath: AbsPath): Promise<ImportEngineResult> {
   }
 }
 
-export interface OfficialEngineInstallResult extends ImportEngineResult {
-  release: OfficialEngineRelease
-}
-
 /** Rust 下载命令启动前收到的取消请求，按版本号记录 */
 const officialEngineInstallCancelRequests = new Set<string>()
 
-async function installOfficialEngine(version: string): Promise<OfficialEngineInstallResult> {
+async function installOfficialEngine(release: OfficialEngineRelease): Promise<ImportEngineResult> {
+  const { engineId, version } = release
   const managedImportStore = useManagedImportStore()
   if (!managedImportStore.begin('engine', {
     kind: 'official-engine-install',
@@ -773,21 +770,10 @@ async function installOfficialEngine(version: string): Promise<OfficialEngineIns
     })
   }
 
-  let stagingPath: AbsPath | undefined
   try {
-    const releases = await engineCmds.getOfficialEngineReleases()
-    const release = releases.find(item => item.version === version)
-    if (!release) {
-      throw new AppError('IO_ERROR', '官方引擎版本已不可用，请刷新后重试', {
-        details: { reason: 'OFFICIAL_ENGINE_VERSION_NOT_FOUND' },
-      })
-    }
-    const existing = await findEngineByRef({
-      id: release.engineId,
-      version: release.version,
-    })
+    const existing = await findEngineByRef({ id: engineId, version })
     if (existing && isEngineUsable(existing)) {
-      return { id: existing.id, alreadyRegistered: true, release }
+      return { id: existing.id, alreadyRegistered: true }
     }
     if (existing) {
       throw new AppError('IO_ERROR', '该版本已有不可用记录，请先卸载后重试', {
@@ -795,28 +781,28 @@ async function installOfficialEngine(version: string): Promise<OfficialEngineIns
       })
     }
 
-    stagingPath = AbsPath.join(
+    const stagingPath = AbsPath.join(
       fromExternalAbsPath(await appCacheDir()),
-      RelPath.append(RelPath.from('official-engine-downloads'), sanitizeEnginePathSegment(release.version, '引擎版本')),
+      RelPath.append(RelPath.from('official-engine-downloads'), sanitizeEnginePathSegment(version, '引擎版本')),
     )
     if (await exists(stagingPath)) {
       await fsCmds.deleteFile(stagingPath, true)
     }
 
     managedImportStore.updateProgress({
-      sessionId: `official-engine-${release.version}`,
+      sessionId: `official-engine-${version}`,
       resourceKind: 'engine',
       phase: 'downloading',
       copiedBytes: 0,
       copiedFiles: 0,
     })
-    if (officialEngineInstallCancelRequests.has(release.version)) {
+    if (officialEngineInstallCancelRequests.has(version)) {
       throw new AppError('CANCELLED', '操作已取消')
     }
     const generalSettingsStore = useGeneralSettingsStore()
-    await engineCmds.downloadOfficialEngine(release.version, stagingPath, (progress) => {
+    await engineCmds.downloadOfficialEngine(version, stagingPath, (progress) => {
       managedImportStore.updateProgress({
-        sessionId: `official-engine-${release.version}`,
+        sessionId: `official-engine-${version}`,
         resourceKind: 'engine',
         phase: progress.phase,
         copiedBytes: progress.downloadedBytes,
@@ -826,18 +812,17 @@ async function installOfficialEngine(version: string): Promise<OfficialEngineIns
       })
     }, generalSettingsStore.officialEngineDownloadProxy)
 
-    managedImportStore.updatePhase('validating')
-    const imported = await importEngine(stagingPath)
-    return { ...imported, release }
+    // The download command owns failed downloads; we own the staged files after it succeeds.
+    try {
+      managedImportStore.updatePhase('validating')
+      return await importEngine(stagingPath)
+    } finally {
+      await fsCmds.deleteFile(stagingPath, true).catch((error) => {
+        logger.warn(`[官方引擎] 清理下载目录失败: ${stagingPath} - ${error}`)
+      })
+    }
   } finally {
     officialEngineInstallCancelRequests.delete(version)
-    try {
-      if (stagingPath && await exists(stagingPath)) {
-        await fsCmds.deleteFile(stagingPath, true)
-      }
-    } catch (error) {
-      logger.warn(`[官方引擎] 清理下载目录失败: ${stagingPath} - ${error}`)
-    }
     managedImportStore.finish()
   }
 }

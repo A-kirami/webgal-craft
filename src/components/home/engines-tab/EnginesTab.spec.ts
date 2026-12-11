@@ -18,7 +18,6 @@ const {
   getOfficialEngineReleasesMock,
   getLatestOfficialEngineReleaseMock,
   importEngineMock,
-  installOfficialEngineMock,
   modalOpenMock,
   toastErrorMock,
   toastSuccessMock,
@@ -35,7 +34,6 @@ const {
   getOfficialEngineReleasesMock: vi.fn(),
   getLatestOfficialEngineReleaseMock: vi.fn(),
   importEngineMock: vi.fn(),
-  installOfficialEngineMock: vi.fn(),
   modalOpenMock: vi.fn(),
   toastErrorMock: vi.fn(),
   toastSuccessMock: vi.fn(),
@@ -94,7 +92,6 @@ vi.mock('~/services/engine-manager', async (importActual) => {
       getLatestOfficialEngineRelease: getLatestOfficialEngineReleaseMock,
       getOfficialEngineReleases: getOfficialEngineReleasesMock,
       importEngine: importEngineMock,
-      installOfficialEngine: installOfficialEngineMock,
     },
   }
 })
@@ -219,19 +216,6 @@ describe('EnginesTab', () => {
     ])
     getLatestOfficialEngineReleaseMock.mockResolvedValue({
       version: '4.6.4',
-    })
-    installOfficialEngineMock.mockResolvedValue({
-      id: 'official-engine',
-      alreadyRegistered: false,
-      release: {
-        assetName: 'WebGAL-4.6.4-web.zip',
-        assetUrl: 'https://example.com/WebGAL-4.6.4-web.zip',
-        engineId: 'open-webgal.webgal',
-        name: 'WebGAL',
-        releaseUrl: 'https://example.com/release',
-        sha256: 'a'.repeat(64),
-        version: '4.6.4',
-      },
     })
     importEngineMock.mockResolvedValue(undefined)
     openDialogMock.mockResolvedValue(undefined)
