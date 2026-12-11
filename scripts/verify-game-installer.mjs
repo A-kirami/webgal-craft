@@ -203,5 +203,6 @@ try {
   assert.ok(scratch.startsWith(`${resolve(tmpdir())}${sep}webgal-installer-smoke-`))
   assert.equal(dirname(profile), resolve(process.env.LOCALAPPDATA))
   await rm(scratch, { recursive: true, force: true })
-  await rm(profile, { recursive: true, force: true })
+  // WebView2 can still hold its profile lock after the game process exits.
+  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }
