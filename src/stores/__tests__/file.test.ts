@@ -818,6 +818,36 @@ describe('useFileStore', () => {
     expect(sameItem?.path).toBe('C:/workspace/game/scene.txt')
   })
 
+  it('失效单个目录会重新列举，并保留未失效子目录的缓存', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const chapter = AbsPath.append(scene, 'chapter')
+    let added = false
+    vfsListDirMock.mockImplementation(async ({ relPath }) => {
+      if (relPath === 'game') {
+        return [createVfsEntry('scene', true)]
+      }
+      if (relPath === 'game/scene') {
+        return added ? [createVfsEntry('chapter', true), createVfsEntry('new.txt', false)] : [createVfsEntry('chapter', true)]
+      }
+      return [createVfsEntry('chapter.txt', false)]
+    })
+
+    const store = useFileStore()
+    await store.initialized
+    await store.getFolderContents(scene)
+    await store.getFolderContents(chapter)
+    added = true
+    store.invalidateFolderContents(scene)
+
+    const sceneEntries = await store.getFolderContents(scene)
+    const chapterEntries = await store.getFolderContents(chapter)
+    expect(sceneEntries.map(item => item.name)).toEqual(['chapter', 'new.txt'])
+    expect(chapterEntries.map(item => item.name)).toEqual(['chapter.txt'])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual([
+      'game', 'game/scene', 'game/scene/chapter', 'game/scene',
+    ])
+  })
+
   it('并发 getFolderContents 不会因加载锁缺失而返回空列表', async () => {
     let callCount = 0
     let resolveListDir: ((value: VfsDirEntry[]) => void) | undefined

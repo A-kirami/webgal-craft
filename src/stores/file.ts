@@ -59,8 +59,6 @@ export interface DirItem extends FileSystemItemBase {
   isDir: true
   childIds: string[]
   isLoaded: boolean
-  loadRevision: number
-  loadingRevision?: number
   loadingPromise?: Promise<void>
 }
 
@@ -260,10 +258,7 @@ export const useFileStore = defineStore('file', () => {
       }
 
       if (isPathWithinOrEqual(item.path, templateRoot)) {
-        item.loadRevision += 1
-        item.isLoaded = false
-        item.loadingRevision = undefined
-        item.loadingPromise = undefined
+        invalidateDirectoryLoad(item)
       }
     }
 
@@ -274,10 +269,7 @@ export const useFileStore = defineStore('file', () => {
     const parentGameDir = AbsPath.join(projectPath, RelPath.from('game'))
     const parentItem = getItemByPath(parentGameDir)
     if (parentItem?.isDir) {
-      parentItem.loadRevision += 1
-      parentItem.isLoaded = false
-      parentItem.loadingRevision = undefined
-      parentItem.loadingPromise = undefined
+      invalidateDirectoryLoad(parentItem)
     }
     await invalidateDirectoryCacheSafe(parentGameDir, true)
 
@@ -353,7 +345,6 @@ export const useFileStore = defineStore('file', () => {
         isDir: true,
         childIds: [],
         isLoaded: false,
-        loadRevision: 0,
         ...metadata,
       }
     }
@@ -379,6 +370,11 @@ export const useFileStore = defineStore('file', () => {
     }
 
     if (entry.isDir) {
+      const directory = items.get(id)
+      if (directory?.isDir) {
+        Object.assign(directory, metadata, { parentId, source: entry.source })
+        return directory
+      }
       return {
         id,
         name: entry.name,
@@ -387,7 +383,6 @@ export const useFileStore = defineStore('file', () => {
         isDir: true,
         childIds: [],
         isLoaded: false,
-        loadRevision: 0,
         source: entry.source,
         ...metadata,
       }
@@ -446,9 +441,21 @@ export const useFileStore = defineStore('file', () => {
 
   // ==================== 核心操作 ====================
 
-  async function loadDirectory(path: AbsPath, parentId?: string): Promise<void> {
-    const parent = parentId ? items.get(parentId) : undefined
-    if (!parent?.isDir || parent.isLoaded) {
+  function invalidateDirectoryLoad(directory: DirItem): void {
+    directory.isLoaded = false
+    directory.loadingPromise = undefined
+  }
+
+  /** 让下次 VFS 列举重新读取此目录，不连带失效其他目录。 */
+  function invalidateFolderContents(path: AbsPath): void {
+    const directory = getItemByPath(path)
+    if (directory?.isDir) {
+      invalidateDirectoryLoad(directory)
+    }
+  }
+
+  async function loadDirectory(path: AbsPath, parent: DirItem): Promise<void> {
+    if (parent.isLoaded) {
       return
     }
 
@@ -458,11 +465,19 @@ export const useFileStore = defineStore('file', () => {
       return
     }
 
-    const { loadRevision } = parent
     const loadGeneration = initializationGeneration
-    parent.loadingRevision = loadRevision
-    const loadPromise = (async () => {
+    function isCurrentRead(): boolean {
+      return parent.loadingPromise === loadPromise
+        && loadGeneration === initializationGeneration
+        && parent.path === path
+        && items.peek(parent.id) === parent
+    }
+    // Publish the lock before the VFS context check can fail and clear it.
+    const loadPromise = Promise.resolve().then(async () => {
       try {
+        if (!isCurrentRead()) {
+          return
+        }
         const context = requireVfsContext()
         const entries = await vfsCmds.listDir({
           projectPath: context.projectPath,
@@ -473,34 +488,30 @@ export const useFileStore = defineStore('file', () => {
 
         // 结果只在启动它的那一代工作区里落地：工作区切换或父目录重载后，
         // 迟到的列举结果不得写回文件树（否则会往已清空的视图里塞上一个工程的条目）
-        if (parent.loadRevision !== loadRevision || loadGeneration !== initializationGeneration) {
+        if (!isCurrentRead()) {
           return
         }
 
-        const resolvedItems = entries.map(entry => createFileSystemItemFromVfsEntry(entry, path, parentId))
-
-        for (const item of resolvedItems) {
+        parent.childIds = entries.map((entry) => {
+          const item = createFileSystemItemFromVfsEntry(entry, path, parent.id)
           items.set(item.id, item)
-        }
-
-        parent.childIds = resolvedItems.map(item => item.id)
+          return item.id
+        })
         parent.isLoaded = true
       } catch (error) {
-        if (parent.loadRevision !== loadRevision || loadGeneration !== initializationGeneration) {
+        if (!isCurrentRead()) {
           return
         }
 
-        parent.isLoaded = false
         const msg = error instanceof Error ? error.message : String(error)
         void logger.error(`[FileStore] 加载目录 ${path} 失败: ${msg}`)
         throw new AppError('FS_ERROR', `加载目录失败: ${msg}`)
       } finally {
-        if (parent.loadingRevision === loadRevision) {
-          parent.loadingRevision = undefined
+        if (parent.loadingPromise === loadPromise) {
           parent.loadingPromise = undefined
         }
       }
-    })()
+    })
 
     parent.loadingPromise = loadPromise
     await loadPromise
@@ -525,7 +536,6 @@ export const useFileStore = defineStore('file', () => {
         isDir: true,
         childIds: [],
         isLoaded: false,
-        loadRevision: 0,
       }
       items.set(parentId, parentDir)
     }
@@ -536,7 +546,11 @@ export const useFileStore = defineStore('file', () => {
     }
 
     if (!parent.isLoaded) {
-      await loadDirectory(path, parentId)
+      await loadDirectory(path, parent)
+      // 旧列举被失效时，优先返回已开始读取的新快照。
+      if (parent.loadingPromise) {
+        await parent.loadingPromise
+      }
     }
 
     // 清理无效的子项引用
@@ -546,7 +560,7 @@ export const useFileStore = defineStore('file', () => {
     // 子项被 LRU 驱逐时重置加载状态，避免渲染半残列表
     if (previousChildCount !== parent.childIds.length) {
       parent.isLoaded = false
-      await loadDirectory(path, parentId)
+      await loadDirectory(path, parent)
     }
 
     return parent.childIds
@@ -1042,6 +1056,7 @@ export const useFileStore = defineStore('file', () => {
       })
     },
     getFolderContents,
+    invalidateFolderContents,
     initialized,
     updateItemPath,
     applyPathMutation,

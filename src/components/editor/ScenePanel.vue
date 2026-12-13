@@ -1,221 +1,136 @@
 <script setup lang="ts">
 import { CopyMinus, FilePlus, FolderPlus, Layers, RotateCw } from '@lucide/vue'
 
-import { useFileSystemEvents } from '~/composables/useFileSystemEvents'
 import { AbsPath } from '~/domain/path'
 import { isSceneEntryPath } from '~/domain/scene/entry-point'
 import { useExternalFileDropImport } from '~/features/editor/external-file-import/useExternalFileDropImport'
-import {
-  findScenePanelNodeByPath,
-  loadScenePanelTreeNodes,
-  resolveScenePanelTargetPath,
-} from '~/features/editor/scene-panel/scene-panel'
-import { gameSceneDir } from '~/services/platform/app-paths'
+import { getSceneTreeChildren } from '~/features/editor/scene-panel/scene-panel'
+import { useSceneTree } from '~/features/editor/scene-panel/useSceneTree'
 import { useEditorDiagnosticsStore } from '~/stores/editor-diagnostics'
-import { useFileStore } from '~/stores/file'
 import { useTabsStore } from '~/stores/tabs'
-import { useWorkspaceStore } from '~/stores/workspace'
 
 import type { FlattenedItem } from 'reka-ui'
 import type { DiagnosticSeverity } from '~/features/editor/diagnostics/types'
 import type { ScenePanelTreeNode } from '~/features/editor/scene-panel/scene-panel'
 
-const fileStore = useFileStore()
 const diagnosticsStore = useEditorDiagnosticsStore()
-const workspaceStore = useWorkspaceStore()
 const tabsStore = useTabsStore()
-const fileSystemEvents = useFileSystemEvents()
 const externalDropZoneRef = useTemplateRef<HTMLElement>('externalDropZoneRef')
-
-// 必须同步更新：工作区清空时 items 会在同一轮读取 scenePath，异步结果会拿到上一个工程的路径
-const scenePath = computed(() => {
-  const gamePath = workspaceStore.currentGame?.path
-  return gamePath ? gameSceneDir(AbsPath.from(gamePath)) : ''
-})
+const fileTreeRef = $(useTemplateRef('fileTreeRef'))
+const {
+  directoryStatus,
+  ensureDirectory,
+  hasRootContents,
+  items,
+  locateSceneFile,
+  refresh,
+  rootFailed,
+  rootLoading,
+  scenePath,
+  setExpanded,
+} = useSceneTree()
 
 const externalFileImport = useExternalFileDropImport({
   dropZone: externalDropZoneRef,
-  rootDirectory: () => scenePath.value || undefined,
+  rootDirectory: () => scenePath.value,
 })
 
-let isLoading = $ref(false)
-let refreshTrigger = $ref({ count: 0, silent: false })
+let selectedItem = $ref<ScenePanelTreeNode>()
+let pendingRevealPath = $ref<AbsPath>()
+const activeTabPath = computed(() => tabsStore.activeTab?.path)
 
-const items = computedAsync(async () => {
-  const { silent: isSilent } = refreshTrigger
+watch([scenePath, activeTabPath], ([root, path]) => {
+  selectedItem = undefined
+  pendingRevealPath = root && path ? AbsPath.from(path) : undefined
+}, { immediate: true, flush: 'sync' })
 
-  if (!isSilent) {
-    isLoading = true
+function scrollToSelectedItem() {
+  const viewport = fileTreeRef?.getViewportElement()
+  const selectedElement = viewport?.querySelector<HTMLElement>('[data-selected]')
+  if (!viewport || !selectedElement) {
+    return
   }
-  // computedAsync 仅在首个 await 之前同步收集依赖，所以 refreshTrigger、scenePath、initialized
-  // 必须先在 await 之前访问一次，否则手动刷新与文件系统事件无法触发重算
-  const path = scenePath.value
-  const initialized = fileStore.initialized
-  try {
-    if (!path) {
-      return []
-    }
-    // 等待 FileStore 初始化完成，避免在 enginePath 未就绪时加载
-    await initialized
-    // 等待期间工作区可能已切换或清空，旧路径的读取必须作废
-    if (scenePath.value !== path) {
-      return []
-    }
-    return await loadScenePanelTreeNodes(path, currentPath => fileStore.getFolderContents(AbsPath.from(currentPath)))
-  } catch (error) {
-    logger.error(`[ScenePanel] 获取场景文件夹内容失败: ${error instanceof Error ? error.message : error}`)
-    throw error
-  } finally {
-    if (!isSilent) {
-      isLoading = false
-    }
+  const viewportRect = viewport.getBoundingClientRect()
+  const selectedRect = selectedElement.getBoundingClientRect()
+  if (selectedRect.top < viewportRect.top || selectedRect.bottom > viewportRect.bottom) {
+    selectedElement.scrollIntoView({ block: 'center', behavior: 'auto' })
   }
+}
+
+watchEffect(() => {
+  const target = pendingRevealPath
+  const root = scenePath.value
+  if (!target || !fileTreeRef) {
+    return
+  }
+  const location = locateSceneFile(target)
+  if (!location) {
+    return
+  }
+  if ('directory' in location) {
+    void ensureDirectory(location.directory)
+    return
+  }
+
+  pendingRevealPath = undefined
+  fileTreeRef.expandDirectories(location.ancestors)
+  selectedItem = location.node
+  nextTick(() => {
+    if (scenePath.value === root && selectedItem?.path === target) {
+      scrollToSelectedItem()
+    }
+  })
 })
 
 function handleClick(item: FlattenedItem<ScenePanelTreeNode>) {
-  if (item.hasChildren) {
-    return
+  pendingRevealPath = undefined
+  if (!item.value.isDir) {
+    const { name, path } = item.value
+    tabsStore.openTab(name, path)
   }
-  const { name, path } = item.value
-  tabsStore.openTab(name, AbsPath.from(path))
 }
 
 function getSceneItemDiagnosticSeverity(item: ScenePanelTreeNode): DiagnosticSeverity | undefined {
-  if (item.children) {
-    return
+  if (!item.isDir) {
+    return diagnosticsStore.getHighestSeverity(item.path)
   }
-  return diagnosticsStore.getHighestSeverity(AbsPath.from(item.path))
 }
 
 function isProtectedSceneEntry(path: string): boolean {
-  return !!scenePath.value && isSceneEntryPath(AbsPath.from(path), AbsPath.from(scenePath.value))
+  return !!scenePath.value && isSceneEntryPath(AbsPath.from(path), scenePath.value)
 }
 
 function handleDoubleClick(item: FlattenedItem<ScenePanelTreeNode>) {
-  if (item.hasChildren) {
+  if (item.value.isDir) {
     return
   }
-  const { path } = item.value
-  const index = tabsStore.findTabIndex(AbsPath.from(path))
-  const tab = tabsStore.tabs[index]
-  if (tab.isPreview) {
+  const index = tabsStore.findTabIndex(item.value.path)
+  if (tabsStore.tabs[index].isPreview) {
     tabsStore.fixPreviewTab(index)
   }
 }
 
 function handleAuxClick(item: FlattenedItem<ScenePanelTreeNode>) {
-  if (item.hasChildren) {
-    return
-  }
-  const { name, path } = item.value
-  tabsStore.openTab(name, AbsPath.from(path), { forceNormal: true })
-}
-
-let selectedItem = $ref<ScenePanelTreeNode>()
-let pendingRevealPath = $ref<string>()
-let lastSyncedActiveTabPath = $ref(tabsStore.activeTab?.path)
-let hasLoadedSceneItems = $ref(false)
-
-function updateSelectedItemFromActiveTab() {
-  const activeTab = tabsStore.activeTab
-  if (!activeTab) {
-    selectedItem = undefined
-    pendingRevealPath = undefined
-    lastSyncedActiveTabPath = undefined
-    return
-  }
-
-  const foundNode = findScenePanelNodeByPath(items.value || [], activeTab.path)
-  if (!foundNode) {
-    lastSyncedActiveTabPath = activeTab.path
-    pendingRevealPath = undefined
-    return
-  }
-
-  selectedItem = foundNode
-  lastSyncedActiveTabPath = activeTab.path
-  if (pendingRevealPath === foundNode.path) {
-    pendingRevealPath = undefined
-    nextTick(scrollToSelectedItem)
+  if (!item.value.isDir) {
+    const { name, path } = item.value
+    tabsStore.openTab(name, path, { forceNormal: true })
   }
 }
 
-const fileTreeRef = $(useTemplateRef('fileTreeRef'))
-
-function scrollToSelectedItem() {
-  const viewport = fileTreeRef?.getViewportElement()
-  if (!viewport) {
-    return
+function handleCreate(type: 'file' | 'folder') {
+  let targetPath = scenePath.value
+  if (selectedItem) {
+    targetPath = selectedItem.isDir ? selectedItem.path : AbsPath.parent(selectedItem.path)
   }
-
-  const selectedElement = viewport.querySelector('[data-selected]') as HTMLElement
-  if (!selectedElement) {
-    return
-  }
-
-  const viewportRect = viewport.getBoundingClientRect()
-  const selectedRect = selectedElement.getBoundingClientRect()
-
-  const isVisible = selectedRect.top >= viewportRect.top && selectedRect.bottom <= viewportRect.bottom
-
-  if (!isVisible) {
-    selectedElement.scrollIntoView({
-      block: 'center',
-      behavior: 'auto',
-    })
-  }
-}
-
-watch(() => tabsStore.activeTab?.path, (path) => {
-  pendingRevealPath = hasLoadedSceneItems && path && path !== lastSyncedActiveTabPath ? path : undefined
-  updateSelectedItemFromActiveTab()
-})
-
-watch(items, () => {
-  if (items.value?.length) {
-    hasLoadedSceneItems = true
-    updateSelectedItemFromActiveTab()
-  }
-})
-
-async function handleCreateFile() {
-  const targetPath = await resolveScenePanelTargetPath(scenePath.value, selectedItem)
   if (targetPath) {
-    fileTreeRef?.startCreating(targetPath, 'file')
+    void fileTreeRef?.startCreating(targetPath, type)
   }
-}
-
-async function handleCreateFolder() {
-  const targetPath = await resolveScenePanelTargetPath(scenePath.value, selectedItem)
-  if (targetPath) {
-    fileTreeRef?.startCreating(targetPath, 'folder')
-  }
-}
-
-function handleRefresh() {
-  refreshTrigger = { count: refreshTrigger.count + 1, silent: false }
 }
 
 function handleCollapseAll() {
+  pendingRevealPath = undefined
   fileTreeRef?.collapseAll()
 }
-
-// 监听文件系统事件，自动刷新数据（静默刷新，不显示加载状态）
-const debouncedRefresh = useDebounceFn(() => {
-  refreshTrigger = { count: refreshTrigger.count + 1, silent: true }
-}, 100)
-
-const fsRefreshEvents = [
-  'file:created', 'file:removed', 'file:renamed',
-  'directory:created', 'directory:modified', 'directory:removed', 'directory:renamed',
-] as const
-
-const stopFsListeners = fsRefreshEvents.map(event => fileSystemEvents.on(event, debouncedRefresh))
-onScopeDispose(() => {
-  for (const stop of stopFsListeners) {
-    stop()
-  }
-})
 </script>
 
 <template>
@@ -226,13 +141,13 @@ onScopeDispose(() => {
         {{ $t('edit.scenePanel.scene') }}
       </h3>
       <div class="opacity-0 flex gap-1 transition-opacity group-hover/scene:opacity-100">
-        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" @click="handleCreateFile">
+        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" :disabled="!hasRootContents" :aria-label="$t('edit.fileTree.newFile')" @click="handleCreate('file')">
           <FilePlus />
         </Button>
-        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" @click="handleCreateFolder">
+        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" :disabled="!hasRootContents" :aria-label="$t('edit.fileTree.newFolder')" @click="handleCreate('folder')">
           <FolderPlus />
         </Button>
-        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" :disabled="isLoading" data-testid="scene-panel-refresh" @click="handleRefresh">
+        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" :disabled="!scenePath || rootLoading" data-testid="scene-panel-refresh" @click="refresh">
           <RotateCw />
         </Button>
         <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" @click="handleCollapseAll">
@@ -241,23 +156,29 @@ onScopeDispose(() => {
       </div>
     </div>
     <FileTree
-      v-if="items"
+      v-if="scenePath"
+      :key="scenePath"
       ref="fileTreeRef"
       ::selected-item="selectedItem"
       :items="items"
       :item-severity="getSceneItemDiagnosticSeverity"
       :item-badge-text="(item) => isProtectedSceneEntry(item.path) ? $t('edit.fileTree.entryPointBadge') : undefined"
       :get-key="(item) => item.path"
+      :get-children="getSceneTreeChildren"
+      :directory-status="directoryStatus"
+      :ensure-directory="ensureDirectory"
+      :root-load-failed="rootFailed"
       open-created-file-in-tab
       :enable-tooltip="false"
       :tooltip-content="(item) => item.value.path"
-      :is-loading="isLoading"
+      :is-loading="rootLoading && !hasRootContents"
       tree-name="scene"
       enable-drag-transfer
       :external-drop-target-path="externalFileImport.targetDirectory.value"
       :root-path="scenePath"
       :is-path-operation-disabled="isProtectedSceneEntry"
       :default-file-name-parts="{ stem: '', extension: '.txt' }"
+      @expanded-change="setExpanded"
       @click="handleClick"
       @dblclick="handleDoubleClick"
       @auxclick="handleAuxClick"

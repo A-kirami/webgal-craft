@@ -400,7 +400,7 @@ describe('useFileTreeController', () => {
   })
 
   it('目录重命名后会迁移已展开的目录路径', async () => {
-    const { controller, eventHandlers, items, scope } = createFixture({
+    const { controller, eventHandlers, scope } = createFixture({
       savedExpanded: ['/project/scene', '/project/scene/chapter'],
     })
 
@@ -409,21 +409,6 @@ describe('useFileTreeController', () => {
       oldPath: '/project/scene/chapter',
       type: 'directory:renamed',
     })
-    await nextTick()
-
-    expect(controller.expanded.value).toEqual([
-      '/project/scene',
-      '/project/scene/chapter',
-    ])
-
-    items[0].children = [{
-      children: [{
-        name: 'scene.txt',
-        path: '/project/scene/chapter-renamed/scene.txt',
-      }],
-      name: 'chapter-renamed',
-      path: '/project/scene/chapter-renamed',
-    }]
     await nextTick()
 
     expect(controller.expanded.value).toEqual([

@@ -1,13 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { page } from 'vitest/browser'
-import { defineComponent, h, nextTick, reactive } from 'vue'
 
 import { renderInBrowser } from '~/__tests__/browser-render'
+import { AbsPath } from '~/domain/path'
 
 import FlowchartSceneDock from './FlowchartSceneDock.vue'
 
-import type { PropType } from 'vue'
-import type { ScenePanelFolderItem, ScenePanelTreeNode } from '~/features/editor/scene-panel/scene-panel'
+import type { ScenePanelTreeNode } from '~/features/editor/scene-panel/scene-panel'
 
 const { useFileStoreMock, useWorkspaceStoreMock } = vi.hoisted(() => ({
   useFileStoreMock: Object.assign(vi.fn(), { $id: 'file' as const }),
@@ -16,83 +15,56 @@ const { useFileStoreMock, useWorkspaceStoreMock } = vi.hoisted(() => ({
 
 vi.mock(import('~/stores/file'), () => ({ useFileStore: useFileStoreMock }))
 vi.mock(import('~/stores/workspace'), () => ({ useWorkspaceStore: useWorkspaceStoreMock }))
+vi.mock(import('~/stores/modal'), () => ({
+  useModalStore: Object.assign(vi.fn(), { $id: 'modal' as const }),
+}))
 
-const workspace = reactive<{ currentGame: { path: string } | undefined }>({
-  currentGame: { path: '/games/first' },
-})
-const getFolderContents = vi.fn<(path: string) => Promise<ScenePanelFolderItem[]>>()
-
-const FileTreeStub = defineComponent({
-  props: {
-    items: { type: Array as PropType<ScenePanelTreeNode[]>, required: true },
-  },
-  setup(props) {
-    return () => h('ul', props.items.map(item => h('li', { key: item.id }, item.name)))
-  },
-})
-
-function sceneFile(name: string): ScenePanelFolderItem {
-  return { id: name, isDir: false, name, path: `/games/first/game/scene/${name}` }
-}
-
-async function renderDock() {
-  return await renderInBrowser(FlowchartSceneDock, {
-    global: { stubs: { FileTree: FileTreeStub } },
-  })
-}
+const workspace = reactive<{ currentGame?: { path: AbsPath } }>({})
+const game = AbsPath.from('/games/demo')
+const root = AbsPath.from('/games/demo/game/scene')
+const getFolderContents = vi.fn<(path: AbsPath) => Promise<ScenePanelTreeNode[]>>()
 
 describe('FlowchartSceneDock', () => {
   beforeEach(() => {
-    workspace.currentGame = { path: '/games/first' }
+    workspace.currentGame = { path: game }
     getFolderContents.mockReset().mockResolvedValue([])
-    useFileStoreMock.mockReturnValue({ initialized: Promise.resolve(), getFolderContents })
+    useFileStoreMock.mockReturnValue({ initialized: Promise.resolve(), getFolderContents, invalidateFolderContents: vi.fn() })
     useWorkspaceStoreMock.mockReturnValue(workspace)
   })
 
   it('折叠与展开保留切换按钮的焦点', async () => {
-    await renderDock()
+    await renderInBrowser(FlowchartSceneDock)
     const toggle = page.getByTestId('flowchart-scene-dock-toggle')
-    const button = await toggle.element()
     await toggle.click()
     await expect.element(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(document.activeElement).toBe(button)
+    await expect.element(toggle).toHaveFocus()
 
     await toggle.click()
     await expect.element(toggle).toHaveAttribute('aria-expanded', 'true')
-    expect(document.activeElement).toBe(button)
+    await expect.element(toggle).toHaveFocus()
   })
 
-  it('旧工程的读取晚于新工程完成时保留新场景树', async () => {
-    const firstRead = Promise.withResolvers<ScenePanelFolderItem[]>()
-    getFolderContents.mockImplementation(path => path.includes('/first/')
-      ? firstRead.promise
-      : Promise.resolve([sceneFile('新工程.txt')]))
-    await renderDock()
-    await expect.poll(() => getFolderContents.mock.calls.length).toBe(1)
+  it('展开浮层中的目录才读取子项', async () => {
+    const chapter = AbsPath.append(root, 'chapter')
+    getFolderContents
+      .mockResolvedValueOnce([{ id: 'chapter', isDir: true, name: 'chapter', path: chapter }])
+      .mockResolvedValueOnce([{ id: 'finish', isDir: false, name: 'finish.txt', path: AbsPath.append(chapter, 'finish.txt') }])
+    await renderInBrowser(FlowchartSceneDock)
+    await expect.element(page.getByRole('treeitem', { name: 'chapter', exact: true })).toHaveAttribute('aria-expanded', 'false')
+    expect(getFolderContents.mock.calls).toEqual([[root]])
 
-    workspace.currentGame = { path: '/games/second' }
-    await expect.element(page.getByText('新工程.txt', { exact: true })).toBeVisible()
-    firstRead.resolve([sceneFile('旧工程.txt')])
-    await firstRead.promise
-    await nextTick()
-
-    await expect.element(page.getByText('新工程.txt', { exact: true })).toBeVisible()
-    expect(page.getByText('旧工程.txt', { exact: true }).elements()).toHaveLength(0)
+    await page.getByText('chapter', { exact: true }).click()
+    await expect.element(page.getByText('finish.txt', { exact: true })).toBeVisible()
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter]])
   })
 
-  it('清空工作区后不接受仍在读取的场景树', async () => {
-    const pendingRead = Promise.withResolvers<ScenePanelFolderItem[]>()
-    getFolderContents.mockReturnValue(pendingRead.promise)
-    await renderDock()
-    await expect.poll(() => getFolderContents.mock.calls.length).toBe(1)
+  it('游戏关闭后清除浮层中的场景', async () => {
+    getFolderContents.mockResolvedValueOnce([{ id: 'scene', isDir: false, name: 'start.txt', path: AbsPath.append(root, 'start.txt') }])
+    await renderInBrowser(FlowchartSceneDock)
+    await expect.element(page.getByText('start.txt', { exact: true })).toBeVisible()
 
     workspace.currentGame = undefined
     await expect.element(page.getByText('edit.flowchart.sceneDock.empty', { exact: true })).toBeVisible()
-    pendingRead.resolve([sceneFile('已关闭工程.txt')])
-    await pendingRead.promise
-    await nextTick()
-
-    await expect.element(page.getByText('edit.flowchart.sceneDock.empty', { exact: true })).toBeVisible()
-    expect(page.getByText('已关闭工程.txt', { exact: true }).elements()).toHaveLength(0)
+    expect(page.getByRole('treeitem').elements()).toEqual([])
   })
 })

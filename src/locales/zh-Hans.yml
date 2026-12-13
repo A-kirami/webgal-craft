@@ -860,7 +860,6 @@ edit:
       collapseAll: 全部折叠
       empty: 场景目录为空
       expand: 展开场景列表
-      loading: 正在加载场景……
       refresh: 刷新
       title: 场景
   empty:
@@ -997,6 +996,8 @@ edit:
     viewHistory: 查看历史版本
     dragPreviewCount: "{count} 个文件"
     entryPointBadge: 入口
+    directoryLoadFailed: 无法读取文件夹
+    retryDirectoryLoad: 重试
   previewPanel:
     preview: 预览
     connecting: 正在连接

@@ -1,68 +1,16 @@
-import { AbsPath } from '~/domain/path'
-
-export interface ScenePanelFolderItem {
-  id: string
-  isDir: boolean
-  name: string
-  path: string
-}
+import type { AbsPath } from '~/domain/path'
 
 export interface ScenePanelTreeNode {
   id: string
+  isDir: boolean
   name: string
-  path: string
+  path: AbsPath
   children?: ScenePanelTreeNode[]
 }
 
-export async function loadScenePanelTreeNodes(
-  path: string,
-  getFolderContents: (path: string) => Promise<ScenePanelFolderItem[]>,
-): Promise<ScenePanelTreeNode[]> {
-  const contents = await getFolderContents(path)
+const emptyChildren: ScenePanelTreeNode[] = []
 
-  return await Promise.all(
-    contents.map(async item => ({
-      id: item.id,
-      name: item.name,
-      path: item.path,
-      children: item.isDir
-        ? await loadScenePanelTreeNodes(item.path, getFolderContents)
-        : undefined,
-    })),
-  )
-}
-
-export function findScenePanelNodeByPath(
-  nodes: readonly ScenePanelTreeNode[],
-  targetPath: string,
-): ScenePanelTreeNode | undefined {
-  for (const node of nodes) {
-    if (node.path === targetPath) {
-      return node
-    }
-
-    if (node.children) {
-      const found = findScenePanelNodeByPath(node.children, targetPath)
-      if (found) {
-        return found
-      }
-    }
-  }
-}
-
-export async function resolveScenePanelTargetPath(
-  rootPath: string | undefined,
-  selectedItem: ScenePanelTreeNode | undefined,
-): Promise<string | undefined> {
-  if (!rootPath) {
-    return
-  }
-
-  if (selectedItem) {
-    return selectedItem.children
-      ? selectedItem.path
-      : AbsPath.parent(AbsPath.from(selectedItem.path))
-  }
-
-  return rootPath
+// Reka recognizes a branch by the presence of a children array, even before it is loaded.
+export function getSceneTreeChildren(node: ScenePanelTreeNode): ScenePanelTreeNode[] | undefined {
+  return node.isDir ? node.children ?? emptyChildren : undefined
 }

@@ -36,6 +36,10 @@ interface Props {
   enableContextMenu?: boolean
   defaultFileNameParts?: FileTreeDefaultFileNameParts | (() => FileTreeDefaultFileNameParts)
   isLoading?: boolean
+  rootLoadFailed?: boolean
+  getChildren?: (item: T) => T[] | undefined
+  directoryStatus?: (item: T) => 'loading' | 'error' | undefined
+  ensureDirectory?: (path: string) => Promise<boolean>
   treeName?: string
   openCreatedFileInTab?: boolean
   sortBy?: FileViewerSortBy
@@ -61,6 +65,10 @@ const {
   enableContextMenu = true,
   defaultFileNameParts,
   isLoading = false,
+  rootLoadFailed = false,
+  getChildren,
+  directoryStatus,
+  ensureDirectory,
   treeName,
   openCreatedFileInTab = false,
   sortBy = 'name',
@@ -83,6 +91,7 @@ const emit = defineEmits<{
   auxclick: [item: FlattenedItem<T>]
   createFile: [item: { path: string, name: string, isDir?: boolean }]
   createFolder: [item: { path: string, name: string, isDir?: boolean }]
+  expandedChange: [paths: string[]]
 }>()
 
 const selectedItem = defineModel<T>('selectedItem')
@@ -101,6 +110,8 @@ const {
   sortedItems,
   cancelCreating,
   collapseAll,
+  expandDirectories,
+  getItemChildren,
   getItemName,
   getRootPath,
   getViewportElement,
@@ -135,6 +146,8 @@ const {
     stem: t('edit.fileTree.defaultFileStem'),
   }),
   fileTreeContainerRef,
+  ensureDirectory: path => ensureDirectory?.(path),
+  getChildren: () => getChildren,
   getKey,
   inputRef,
   items: () => items,
@@ -152,8 +165,11 @@ const fileTreeViewportRef = computed(() => getViewportElement())
 defineExpose({
   startCreating,
   collapseAll,
+  expandDirectories,
   getViewportElement,
 })
+
+watch(expanded, paths => emit('expandedChange', paths), { immediate: true })
 
 function resolveItemBadgeText(item: T): string | undefined {
   return itemBadgeText?.(item)
@@ -701,15 +717,16 @@ function isItemDimmed(item: T): boolean {
 }
 
 function toSelectedFileItem() {
-  const currentSelectedItem = selectedItem.value as Record<string, unknown> | undefined
-  if (!currentSelectedItem || typeof currentSelectedItem.path !== 'string') {
+  const item = selectedItem.value
+  const path = (item as Record<string, unknown> | undefined)?.path
+  if (!item || typeof path !== 'string') {
     return
   }
 
   return {
-    isDir: Array.isArray(currentSelectedItem.children),
-    name: getItemName(selectedItem.value as T),
-    path: currentSelectedItem.path,
+    isDir: getItemChildren(item) !== undefined,
+    name: getItemName(item),
+    path,
   }
 }
 
@@ -819,14 +836,22 @@ tryOnUnmounted(() => {
       </div>
     </div>
 
+    <div v-if="!isLoading && rootLoadFailed" class="text-xs px-2 py-1 flex gap-2 items-center">
+      <span role="status">{{ $t('edit.fileTree.directoryLoadFailed') }}</span>
+      <Button size="xs" variant="ghost" @click="ensureDirectory?.(effectiveRootPath)">
+        {{ $t('edit.fileTree.retryDirectoryLoad') }}
+      </Button>
+    </div>
+
     <!-- 文件树内容 -->
     <Tree
-      v-else
+      v-if="!isLoading && (!rootLoadFailed || items.length > 0)"
       v-slot="{ flattenItems: flattenItemsSlot }"
       v-model="selectedItem"
       ::expanded="expanded"
       :items="sortedItems"
       :get-key="getKey"
+      :get-children="getItemChildren"
       selection-behavior="replace"
       class="text-13px h-full min-h-0"
     >
@@ -962,6 +987,27 @@ tryOnUnmounted(() => {
                           >
                             {{ resolveItemBadgeText(renderItem.item.value) }}
                           </span>
+                          <template v-if="isExpanded && directoryStatus">
+                            <span
+                              v-if="directoryStatus(renderItem.item.value) === 'loading'"
+                              role="status"
+                              :aria-label="$t('common.loading')"
+                              class="border-2 border-current border-t-transparent rounded-full size-3 animate-spin"
+                            />
+                            <template v-else-if="directoryStatus(renderItem.item.value) === 'error'">
+                              <span class="text-xs text-destructive" role="status">{{ $t('edit.fileTree.directoryLoadFailed') }}</span>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                class="shrink-0"
+                                @pointerdown.stop
+                                @click.stop="ensureDirectory?.(renderItem.fileItem.path)"
+                                @keydown.stop
+                              >
+                                {{ $t('edit.fileTree.retryDirectoryLoad') }}
+                              </Button>
+                            </template>
+                          </template>
                         </div>
                       </span>
                     </TreeItemLabel>

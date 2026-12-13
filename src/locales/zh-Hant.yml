@@ -860,7 +860,6 @@ edit:
       collapseAll: 全部收合
       empty: 場景目錄為空
       expand: 展開場景清單
-      loading: 正在載入場景……
       refresh: 重新整理
       title: 場景
   empty:
@@ -997,6 +996,8 @@ edit:
     viewHistory: 檢視歷史版本
     dragPreviewCount: "{count} 個檔案"
     entryPointBadge: 入口
+    directoryLoadFailed: 無法讀取資料夾
+    retryDirectoryLoad: 重試
   previewPanel:
     preview: 預覽
     connecting: 正在連線
