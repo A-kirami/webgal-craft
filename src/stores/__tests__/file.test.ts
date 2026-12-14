@@ -937,6 +937,36 @@ describe('useFileStore', () => {
     })
   })
 
+  it('目录与部分子项被 LRU 驱逐后，并发读取仍返回完整列举', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const listing = Array.from({ length: 5001 }, (_, index) => createVfsEntry(`scene-${index}.txt`, false))
+    vfsListDirMock.mockResolvedValueOnce([createVfsEntry('scene', true)]).mockResolvedValueOnce(listing)
+    const store = useFileStore()
+    await store.initialized
+
+    const snapshots = await Promise.all([store.getFolderContents(scene), store.getFolderContents(scene)])
+    const expected = listing.map(item => item.name)
+    expect(snapshots.map(entries => entries.map(item => item.name))).toEqual([expected, expected])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual(['game', 'game/scene'])
+  })
+
+  it('列举期间删除目录，即使旧列举成功也不返回其结果', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const oldListing = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock.mockResolvedValueOnce([createVfsEntry('scene', true)]).mockReturnValueOnce(oldListing.promise)
+    const store = useFileStore()
+    await store.initialized
+    const pending = store.getFolderContents(scene)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(2))
+
+    await store.deleteEntry(scene, false)
+    oldListing.resolve([createVfsEntry('old.txt', false)])
+
+    await expect(pending).rejects.toThrow('目录已变更，读取结果已失效')
+    expect(store.getItemByPath(AbsPath.append(scene, 'old.txt'))).toBeUndefined()
+    expect(vfsListDirMock).toHaveBeenCalledTimes(2)
+  })
+
   it('子项全部被 LRU 驱逐后 getFolderContents 会自动重新加载', async () => {
     vfsListDirMock.mockImplementation(async ({ relPath }) => (
       relPath === 'game'

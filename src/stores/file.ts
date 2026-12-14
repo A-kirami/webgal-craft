@@ -59,10 +59,15 @@ export interface DirItem extends FileSystemItemBase {
   isDir: true
   childIds: string[]
   isLoaded: boolean
-  loadingPromise?: Promise<void>
 }
 
 export type FileSystemItem = FileItem | DirItem
+
+interface DirectoryRead {
+  directory: DirItem
+  readers: number
+  request?: Promise<FileSystemItem[] | undefined>
+}
 
 type RemovedEntryKind = 'file' | 'folder' | undefined
 
@@ -119,6 +124,9 @@ export const useFileStore = defineStore('file', () => {
     updateAgeOnGet: true,
     updateAgeOnHas: true,
   }))
+
+  // Keep directory identity available to mutations while its listing is in flight.
+  const directoryReads = new Map<AbsPath, DirectoryRead>()
 
   const fileSystemEvents = useFileSystemEvents()
   const workspaceStore = useWorkspaceStore()
@@ -262,6 +270,12 @@ export const useFileStore = defineStore('file', () => {
       }
     }
 
+    for (const { directory } of directoryReads.values()) {
+      if (isPathWithinOrEqual(directory.path, templateRoot)) {
+        invalidateDirectoryLoad(directory)
+      }
+    }
+
     await invalidateDirectoryCacheSafe(templateRoot, true)
 
     // 失效父 game 目录：`game/template` 的 source/existence 字段是在加载父目录时
@@ -317,6 +331,7 @@ export const useFileStore = defineStore('file', () => {
     }
 
     const oldPath = item.path
+    directoryReads.delete(oldPath)
     item.path = newPath
     updatePathMappings(oldPath, newPath, item.id)
   }
@@ -443,7 +458,10 @@ export const useFileStore = defineStore('file', () => {
 
   function invalidateDirectoryLoad(directory: DirItem): void {
     directory.isLoaded = false
-    directory.loadingPromise = undefined
+    const read = directoryReads.get(directory.path)
+    if (read) {
+      read.request = undefined
+    }
   }
 
   /** 让下次 VFS 列举重新读取此目录，不连带失效其他目录。 */
@@ -454,15 +472,16 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
-  function loadDirectory(path: AbsPath, parent: DirItem, isCurrentDirectory: () => boolean): Promise<void> {
-    if (parent.loadingPromise) {
-      return parent.loadingPromise
+  function loadDirectory(path: AbsPath, read: DirectoryRead): Promise<FileSystemItem[] | undefined> {
+    if (read.request) {
+      return read.request
     }
 
+    const { directory } = read
     function isCurrentRead(): boolean {
-      return parent.loadingPromise === loadPromise && isCurrentDirectory()
+      return read.request === loadPromise && directoryReads.get(path) === read
     }
-    // Publish the lock before the VFS context check can fail and clear it.
+    // Publish the request before the VFS context check can fail.
     const loadPromise = Promise.resolve().then(async () => {
       try {
         if (!isCurrentRead()) {
@@ -482,12 +501,16 @@ export const useFileStore = defineStore('file', () => {
           return
         }
 
-        parent.childIds = entries.map((entry) => {
-          const item = createFileSystemItemFromVfsEntry(entry, path, parent.id)
+        const childIds: string[] = []
+        const children = entries.map((entry) => {
+          const item = createFileSystemItemFromVfsEntry(entry, path, directory.id)
           items.set(item.id, item)
-          return item.id
+          childIds.push(item.id)
+          return item
         })
-        parent.isLoaded = true
+        directory.childIds = childIds
+        directory.isLoaded = true
+        return children
       } catch (error) {
         if (!isCurrentRead()) {
           return
@@ -496,70 +519,74 @@ export const useFileStore = defineStore('file', () => {
         const msg = error instanceof Error ? error.message : String(error)
         void logger.error(`[FileStore] 加载目录 ${path} 失败: ${msg}`)
         throw new AppError('FS_ERROR', `加载目录失败: ${msg}`)
-      } finally {
-        if (parent.loadingPromise === loadPromise) {
-          parent.loadingPromise = undefined
-        }
       }
     })
 
-    parent.loadingPromise = loadPromise
+    read.request = loadPromise
     return loadPromise
   }
 
+  function getLoadedChildren(directory: DirItem): FileSystemItem[] | undefined {
+    if (!directory.isLoaded) {
+      return
+    }
+    const children: FileSystemItem[] = []
+    for (const id of directory.childIds) {
+      const child = items.get(id)
+      if (!child) {
+        directory.isLoaded = false
+        return
+      }
+      children.push(child)
+    }
+    return children
+  }
+
   async function getFolderContents(path: AbsPath): Promise<FileSystemItem[]> {
-    let parentId = pathToId.get(path)
-
-    // LRU 脱同步：pathToId 仍持有映射但 items 已驱逐该条目
-    if (parentId && !items.has(parentId)) {
-      pathToId.delete(path)
-      parentId = undefined
-    }
-
-    if (!parentId) {
-      parentId = getOrCreateItemId(path)
-      const parentDir: DirItem = {
-        id: parentId,
-        name: AbsPath.basename(path),
-        path,
-        parentId: undefined,
-        isDir: true,
-        childIds: [],
-        isLoaded: false,
+    let read = directoryReads.get(path)
+    if (!read) {
+      let directory = getItemByPath(path)
+      if (!directory) {
+        const id = getOrCreateItemId(path)
+        directory = {
+          id,
+          name: AbsPath.basename(path),
+          path,
+          parentId: undefined,
+          isDir: true,
+          childIds: [],
+          isLoaded: false,
+        }
+        items.set(id, directory)
       }
-      items.set(parentId, parentDir)
-    }
-
-    const parent = items.get(parentId)
-    if (!parent?.isDir) {
-      throw new AppError('FS_ERROR', '路径不是目录')
-    }
-
-    const generation = initializationGeneration
-    const directory = parent
-    function isCurrentDirectory(): boolean {
-      return generation === initializationGeneration && directory.path === path && items.peek(directory.id) === directory
-    }
-
-    let reloadedEvictedChildren = false
-    while (isCurrentDirectory()) {
-      if (!directory.isLoaded) {
-        // eslint-disable-next-line no-await-in-loop -- Only the settled read can tell us whether invalidation requires another read.
-        await loadDirectory(path, directory, isCurrentDirectory)
-        continue
+      if (!directory.isDir) {
+        throw new AppError('FS_ERROR', '路径不是目录')
       }
-
-      const children = directory.childIds
-        .map(id => items.get(id))
-        .filter((item): item is FileSystemItem => !!item)
-      // A directory can exceed the LRU capacity, so only reload evicted children once.
-      if (reloadedEvictedChildren || children.length === directory.childIds.length) {
-        return children
+      const cached = getLoadedChildren(directory)
+      if (cached) {
+        return cached
       }
-      reloadedEvictedChildren = true
-      directory.isLoaded = false
+      read = { directory, readers: 0 }
+      directoryReads.set(path, read)
     }
-    throw new AppError('FS_ERROR', '目录已变更，读取结果已失效')
+
+    read.readers++
+    try {
+      while (directoryReads.get(path) === read) {
+        const request = loadDirectory(path, read)
+        // eslint-disable-next-line no-await-in-loop -- A subsequent read is needed only if this one was invalidated.
+        const children = await request
+        if (children && directoryReads.get(path) === read && read.request === request) {
+          return children
+        }
+      }
+      throw new AppError('FS_ERROR', '目录已变更，读取结果已失效')
+    } finally {
+      read.readers--
+      if (read.readers === 0 && directoryReads.get(path) === read) {
+        directoryReads.delete(path)
+      }
+    }
   }
 
   async function updateItemPath(id: string, newPath: AbsPath) {
@@ -705,12 +732,25 @@ export const useFileStore = defineStore('file', () => {
   }
 
   function getItemByPath(path: AbsPath): FileSystemItem | undefined {
+    const read = directoryReads.get(path)
+    if (read) {
+      return read.directory
+    }
     const id = pathToId.get(path)
     return id ? items.get(id) : undefined
   }
 
+  function discardDirectoryReads(path: AbsPath): void {
+    for (const readingPath of directoryReads.keys()) {
+      if (isPathWithinOrEqual(readingPath, path)) {
+        directoryReads.delete(readingPath)
+      }
+    }
+  }
+
   async function applyPathMutation(oldPath: AbsPath, newPath: AbsPath): Promise<void> {
     const item = getItemByPath(oldPath)
+    discardDirectoryReads(oldPath)
     if (!item) {
       await invalidatePathOperationCaches(oldPath, newPath)
       return
@@ -740,6 +780,7 @@ export const useFileStore = defineStore('file', () => {
 
   async function handleRemoveEvent(path: AbsPath, removedKind?: RemovedEntryKind): Promise<void> {
     const item = getItemByPath(path)
+    discardDirectoryReads(path)
     if (!item) {
       if (removedKind === 'file' || removedKind === 'folder') {
         fileSystemEvents.emit({
@@ -912,6 +953,7 @@ export const useFileStore = defineStore('file', () => {
   // ==================== 生命周期 ====================
 
   function clear(): InitializationHandle {
+    directoryReads.clear()
     items.clear()
     pathToId.clear()
     clearDirectoryItemsCache()
