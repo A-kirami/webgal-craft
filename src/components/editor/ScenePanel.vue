@@ -5,7 +5,6 @@ import { useFileSystemEvents } from '~/composables/useFileSystemEvents'
 import { AbsPath } from '~/domain/path'
 import { isSceneEntryPath } from '~/domain/scene/entry-point'
 import { useExternalFileDropImport } from '~/features/editor/external-file-import/useExternalFileDropImport'
-import { findFileTreeItemByPath } from '~/features/editor/file-tree/file-tree'
 import { getSceneTreeChildren } from '~/features/editor/scene-panel/scene-panel'
 import { useSceneTree } from '~/features/editor/scene-panel/useSceneTree'
 import { useEditorDiagnosticsStore } from '~/stores/editor-diagnostics'
@@ -24,7 +23,7 @@ const {
   ensureDirectory,
   hasRootContents,
   items,
-  locateSceneFile,
+  locateSceneItem,
   refresh,
   rootFailed,
   rootLoading,
@@ -37,13 +36,17 @@ const externalFileImport = useExternalFileDropImport({
   rootDirectory: () => scenePath.value,
 })
 
+type SceneTreeAction =
+  | { path: AbsPath, kind: 'reveal' }
+  | { path: AbsPath, kind: 'create', type: 'file' | 'folder' }
+
 let selectedItem = $ref<ScenePanelTreeNode>()
-let pendingRevealPath = $ref<AbsPath>()
+let pendingAction = $shallowRef<SceneTreeAction>()
 const activeTabPath = computed(() => tabsStore.activeTab?.path)
 
 watch([scenePath, activeTabPath], ([root, path]) => {
   selectedItem = undefined
-  pendingRevealPath = root && path ? AbsPath.from(path) : undefined
+  pendingAction = root && path ? { kind: 'reveal', path: AbsPath.from(path) } : undefined
 }, { immediate: true, flush: 'sync' })
 
 const fileSystemEvents = useFileSystemEvents()
@@ -80,32 +83,55 @@ function scrollToSelectedItem() {
 }
 
 watchEffect(() => {
-  const target = pendingRevealPath
-  const root = scenePath.value
-  if (!target || !fileTreeRef) {
+  const action = pendingAction
+  if (!action || !fileTreeRef) {
     return
   }
-  const location = locateSceneFile(target)
+  if (action.kind === 'create' && selectedItem?.path !== action.path) {
+    pendingAction = undefined
+    return
+  }
+  const location = locateSceneItem(action.path)
   if (!location) {
+    if (action.kind === 'create') {
+      selectedItem = undefined
+      pendingAction = undefined
+    }
     return
   }
   fileTreeRef.expandDirectories(location.ancestors)
   if ('directory' in location) {
-    void ensureDirectory(location.directory)
+    if (location.status !== 'invalidating' && location.status !== 'error') {
+      void ensureDirectory(location.directory)
+    }
     return
   }
 
-  pendingRevealPath = undefined
-  selectedItem = location.node
-  nextTick(() => {
-    if (scenePath.value === root && selectedItem?.path === target) {
-      scrollToSelectedItem()
-    }
-  })
+  const { node } = location
+  if (action.kind === 'create') {
+    const target = node.isDir ? node.path : AbsPath.parent(node.path)
+    nextTick(() => {
+      if (pendingAction === action && selectedItem?.path === action.path) {
+        pendingAction = undefined
+        void fileTreeRef?.startCreating(target, action.type)
+      }
+    })
+    return
+  }
+
+  pendingAction = undefined
+  if (!node.isDir) {
+    selectedItem = node
+    nextTick(() => {
+      if (selectedItem?.path === action.path) {
+        scrollToSelectedItem()
+      }
+    })
+  }
 })
 
 function handleClick(item: FlattenedItem<ScenePanelTreeNode>) {
-  pendingRevealPath = undefined
+  pendingAction = undefined
   if (!item.value.isDir) {
     const { name, path } = item.value
     tabsStore.openTab(name, path)
@@ -140,25 +166,16 @@ function handleAuxClick(item: FlattenedItem<ScenePanelTreeNode>) {
 }
 
 function handleCreate(type: 'file' | 'folder') {
-  let targetPath = scenePath.value
   if (selectedItem) {
-    const currentItem = findFileTreeItemByPath(items.value, selectedItem.path, {
-      getChildren: getSceneTreeChildren,
-      getPath: item => item.path,
-    })
-    if (!currentItem) {
-      selectedItem = undefined
-      return
-    }
-    targetPath = currentItem.isDir ? currentItem.path : AbsPath.parent(currentItem.path)
-  }
-  if (targetPath) {
-    void fileTreeRef?.startCreating(targetPath, type)
+    pendingAction = { kind: 'create', path: selectedItem.path, type }
+  } else if (scenePath.value) {
+    pendingAction = undefined
+    void fileTreeRef?.startCreating(scenePath.value, type)
   }
 }
 
 function handleCollapseAll() {
-  pendingRevealPath = undefined
+  pendingAction = undefined
   fileTreeRef?.collapseAll()
 }
 </script>
@@ -180,7 +197,7 @@ function handleCollapseAll() {
         <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" :disabled="!scenePath || rootLoading" data-testid="scene-panel-refresh" @click="refresh">
           <RotateCw />
         </Button>
-        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" @click="handleCollapseAll">
+        <Button variant="ghost" size="icon-xs" class="text-muted-foreground rounded" :aria-label="$t('edit.flowchart.sceneDock.collapseAll')" @click="handleCollapseAll">
           <CopyMinus />
         </Button>
       </div>

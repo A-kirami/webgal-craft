@@ -108,6 +108,30 @@ describe('ScenePanel', () => {
     await expect.element(input).toHaveClass('text-destructive')
   })
 
+  it('全部折叠后仍在选中场景所在的深层目录新建', async () => {
+    const nested = AbsPath.append(chapter, 'nested')
+    const scene = AbsPath.append(nested, 'ending.txt')
+    getFolderContents.mockImplementation(async (path) => {
+      if (path === chapter) {
+        return [entry(nested, true)]
+      }
+      return path === nested ? [entry(scene)] : listings.get(path) ?? []
+    })
+    await renderInBrowser(ScenePanel)
+    tabs.activeTab = { path: scene }
+    await expect.element(sceneRow(scene)).toHaveAttribute('aria-selected', 'true')
+
+    await page.getByRole('button', { name: 'edit.flowchart.sceneDock.collapseAll' }).click()
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+
+    const input = page.getByRole('textbox')
+    await expect.element(input).toHaveFocus()
+    expect(input.element().closest('[role="treeitem"]')).toHaveAttribute('aria-level', '3')
+    await expect.element(sceneRow(scene)).toHaveAttribute('aria-selected', 'true')
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter], [nested]])
+  })
+
   it('选中的目录删除后，新建不再读取或使用旧目录', async () => {
     await renderInBrowser(ScenePanel)
     await focusChapter()

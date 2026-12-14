@@ -15,7 +15,7 @@ type DirectoryState =
 type LoadingDirectory = Extract<DirectoryState, { status: 'loading' }>
 
 type SceneLocation =
-  | { directory: AbsPath, ancestors: AbsPath[] }
+  | { directory: AbsPath, ancestors: AbsPath[], status?: DirectoryState['status'] }
   | { node: ScenePanelTreeNode, ancestors: AbsPath[] }
 
 const DIRECTORY_TIMEOUT_MS = 1_5000
@@ -184,7 +184,7 @@ export function useSceneTree() {
     return status === 'loading' || status === 'error' ? status : undefined
   }
 
-  function locateSceneFile(path: AbsPath): SceneLocation | undefined {
+  function locateSceneItem(path: AbsPath): SceneLocation | undefined {
     const sceneRoot = scenePath.value
     if (!sceneRoot || AbsPath.equals(path, sceneRoot) || !isWithin(path, sceneRoot)) {
       return
@@ -198,16 +198,13 @@ export function useSceneTree() {
     let directory = sceneRoot
     for (let index = 0; index <= ancestors.length; index++) {
       const state = directories.get(directory)
-      if (state?.status === 'invalidating' || state?.status === 'error') {
-        return
-      }
       if (state?.status !== 'ready') {
-        return { directory, ancestors: ancestors.slice(0, index) }
+        return { directory, ancestors: ancestors.slice(0, index), status: state?.status }
       }
       const target = ancestors[index] ?? path
       const node = state.entries.find(entry => AbsPath.equals(entry.path, target))
       if (target === path) {
-        return node && !node.isDir ? { node, ancestors } : undefined
+        return node ? { node, ancestors } : undefined
       }
       if (!node?.isDir) {
         return
@@ -283,7 +280,7 @@ export function useSceneTree() {
     ensureDirectory,
     hasRootContents,
     items,
-    locateSceneFile,
+    locateSceneItem,
     refresh,
     rootFailed,
     rootLoading,
