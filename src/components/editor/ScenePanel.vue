@@ -67,13 +67,13 @@ watchEffect(() => {
   if (!location) {
     return
   }
+  fileTreeRef.expandDirectories(location.ancestors)
   if ('directory' in location) {
     void ensureDirectory(location.directory)
     return
   }
 
   pendingRevealPath = undefined
-  fileTreeRef.expandDirectories(location.ancestors)
   selectedItem = location.node
   nextTick(() => {
     if (scenePath.value === root && selectedItem?.path === target) {

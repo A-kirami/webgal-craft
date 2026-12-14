@@ -107,15 +107,17 @@ describe('ScenePanel', () => {
     await expect.element(input).toHaveClass('text-destructive')
   })
 
-  it('分支失败保留兄弟项，可在原位置重试', async () => {
+  it('定位到折叠分支失败时可就地重试，成功后选中目标文件', async () => {
     getFolderContents.mockResolvedValueOnce(listings.get(root) ?? []).mockRejectedValueOnce(new Error('read denied'))
     await renderInBrowser(ScenePanel)
-    await sceneRow(chapter).click()
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    tabs.activeTab = { path: branch }
 
     await expect.element(page.getByText('edit.fileTree.directoryLoadFailed')).toBeVisible()
-    await expect.element(sceneRow(otherChapter)).toBeVisible()
+    await expect.element(sceneRow(otherChapter)).toHaveAttribute('aria-expanded', 'false')
     await page.getByRole('button', { name: 'edit.fileTree.retryDirectoryLoad' }).click()
-    await expect.element(sceneRow(branch)).toBeVisible()
+    await expect.element(sceneRow(branch)).toHaveAttribute('aria-selected', 'true')
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter], [chapter]])
   })
 
   it('入口徽标和诊断仅标在对应文件上，点击文件会打开标签页', async () => {
@@ -165,22 +167,22 @@ describe('ScenePanel', () => {
     expect(getFolderContents.mock.calls).toEqual([[root], [chapter]])
   })
 
-  it('标签页已切换时不接受先前仍在加载的定位结果', async () => {
+  it('标签页切换后不展开旧目标尚未确认的祖先', async () => {
+    const nested = AbsPath.append(chapter, 'nested')
+    const oldTarget = AbsPath.append(nested, 'old.txt')
     const pending = Promise.withResolvers<ScenePanelTreeNode[]>()
     getFolderContents.mockImplementation(path => path === chapter ? pending.promise : Promise.resolve(listings.get(path) ?? []))
     await renderInBrowser(ScenePanel)
     await expect.element(sceneRow(start)).toBeVisible()
 
-    tabs.activeTab = { path: branch }
+    tabs.activeTab = { path: oldTarget }
     await expect.poll(() => getFolderContents.mock.calls.at(-1)).toEqual([chapter])
     tabs.activeTab = { path: start }
     await expect.element(sceneRow(start)).toHaveAttribute('aria-selected', 'true')
-    pending.resolve([entry(branch)])
-    const settled = Promise.withResolvers<void>()
-    setTimeout(settled.resolve, 0)
-    await settled.promise
+    pending.resolve([entry(nested, true)])
 
+    await expect.element(sceneRow(nested)).toHaveAttribute('aria-expanded', 'false')
     await expect.element(sceneRow(start)).toHaveAttribute('aria-selected', 'true')
-    expect(sceneRow(branch).elements()).toEqual([])
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter]])
   })
 })

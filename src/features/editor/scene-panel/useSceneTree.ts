@@ -15,7 +15,7 @@ type DirectoryState =
 type LoadingDirectory = Extract<DirectoryState, { status: 'loading' }>
 
 type SceneLocation =
-  | { directory: AbsPath }
+  | { directory: AbsPath, ancestors: AbsPath[] }
   | { node: ScenePanelTreeNode, ancestors: AbsPath[] }
 
 const DIRECTORY_TIMEOUT_MS = 1_5000
@@ -202,7 +202,7 @@ export function useSceneTree() {
         return
       }
       if (state?.status !== 'ready') {
-        return { directory }
+        return { directory, ancestors: ancestors.slice(0, index) }
       }
       const target = ancestors[index] ?? path
       const node = state.entries.find(entry => AbsPath.equals(entry.path, target))
