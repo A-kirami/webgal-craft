@@ -454,23 +454,13 @@ export const useFileStore = defineStore('file', () => {
     }
   }
 
-  async function loadDirectory(path: AbsPath, parent: DirItem): Promise<void> {
-    if (parent.isLoaded) {
-      return
-    }
-
-    // 并发调用等待同一次加载完成
+  function loadDirectory(path: AbsPath, parent: DirItem, isCurrentDirectory: () => boolean): Promise<void> {
     if (parent.loadingPromise) {
-      await parent.loadingPromise
-      return
+      return parent.loadingPromise
     }
 
-    const loadGeneration = initializationGeneration
     function isCurrentRead(): boolean {
-      return parent.loadingPromise === loadPromise
-        && loadGeneration === initializationGeneration
-        && parent.path === path
-        && items.peek(parent.id) === parent
+      return parent.loadingPromise === loadPromise && isCurrentDirectory()
     }
     // Publish the lock before the VFS context check can fail and clear it.
     const loadPromise = Promise.resolve().then(async () => {
@@ -514,7 +504,7 @@ export const useFileStore = defineStore('file', () => {
     })
 
     parent.loadingPromise = loadPromise
-    await loadPromise
+    return loadPromise
   }
 
   async function getFolderContents(path: AbsPath): Promise<FileSystemItem[]> {
@@ -545,27 +535,31 @@ export const useFileStore = defineStore('file', () => {
       throw new AppError('FS_ERROR', '路径不是目录')
     }
 
-    if (!parent.isLoaded) {
-      await loadDirectory(path, parent)
-      // 旧列举被失效时，优先返回已开始读取的新快照。
-      if (parent.loadingPromise) {
-        await parent.loadingPromise
+    const generation = initializationGeneration
+    const directory = parent
+    function isCurrentDirectory(): boolean {
+      return generation === initializationGeneration && directory.path === path && items.peek(directory.id) === directory
+    }
+
+    let reloadedEvictedChildren = false
+    while (isCurrentDirectory()) {
+      if (!directory.isLoaded) {
+        // eslint-disable-next-line no-await-in-loop -- Only the settled read can tell us whether invalidation requires another read.
+        await loadDirectory(path, directory, isCurrentDirectory)
+        continue
       }
+
+      const children = directory.childIds
+        .map(id => items.get(id))
+        .filter((item): item is FileSystemItem => !!item)
+      // A directory can exceed the LRU capacity, so only reload evicted children once.
+      if (reloadedEvictedChildren || children.length === directory.childIds.length) {
+        return children
+      }
+      reloadedEvictedChildren = true
+      directory.isLoaded = false
     }
-
-    // 清理无效的子项引用
-    const previousChildCount = parent.childIds.length
-    parent.childIds = parent.childIds.filter(id => items.has(id))
-
-    // 子项被 LRU 驱逐时重置加载状态，避免渲染半残列表
-    if (previousChildCount !== parent.childIds.length) {
-      parent.isLoaded = false
-      await loadDirectory(path, parent)
-    }
-
-    return parent.childIds
-      .map(id => items.get(id))
-      .filter((item): item is FileSystemItem => !!item)
+    throw new AppError('FS_ERROR', '目录已变更，读取结果已失效')
   }
 
   async function updateItemPath(id: string, newPath: AbsPath) {

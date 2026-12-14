@@ -848,6 +848,50 @@ describe('useFileStore', () => {
     ])
   })
 
+  it('列举失效但没有替代请求时，并发等待方共享重读并得到新内容', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const oldListing = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('scene', true)])
+      .mockReturnValueOnce(oldListing.promise)
+      .mockResolvedValueOnce([createVfsEntry('new.txt', false)])
+    const store = useFileStore()
+    await store.initialized
+    const first = store.getFolderContents(scene)
+    const second = store.getFolderContents(scene)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(2))
+
+    store.invalidateFolderContents(scene)
+    oldListing.resolve([createVfsEntry('old.txt', false)])
+
+    const snapshots = await Promise.all([first, second])
+    expect(snapshots.map(entries => entries.map(item => item.name))).toEqual([['new.txt'], ['new.txt']])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual(['game', 'game/scene', 'game/scene'])
+  })
+
+  it('切换工程后旧请求明确失败，不返回空目录或在新工程重读', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const oldListing = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('scene', true)])
+      .mockReturnValueOnce(oldListing.promise)
+      .mockResolvedValueOnce([])
+    const store = useFileStore()
+    await store.initialized
+    const staleRead = store.getFolderContents(scene)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(2))
+
+    workspaceStoreState.currentGame = { path: '/workspace-b' }
+    workspaceStoreState.CWD = '/workspace-b'
+    await store.initialized
+    oldListing.resolve([createVfsEntry('old.txt', false)])
+
+    await expect(staleRead).rejects.toThrow('目录已变更，读取结果已失效')
+    expect(vfsListDirMock.mock.calls.map(([args]) => [args.projectPath, args.relPath])).toEqual([
+      ['/workspace', 'game'], ['/workspace', 'game/scene'], ['/workspace-b', 'game'],
+    ])
+  })
+
   it('并发 getFolderContents 不会因加载锁缺失而返回空列表', async () => {
     let callCount = 0
     let resolveListDir: ((value: VfsDirEntry[]) => void) | undefined
