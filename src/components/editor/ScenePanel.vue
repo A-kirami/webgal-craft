@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { CopyMinus, FilePlus, FolderPlus, Layers, RotateCw } from '@lucide/vue'
 
+import { useFileSystemEvents } from '~/composables/useFileSystemEvents'
 import { AbsPath } from '~/domain/path'
 import { isSceneEntryPath } from '~/domain/scene/entry-point'
 import { useExternalFileDropImport } from '~/features/editor/external-file-import/useExternalFileDropImport'
+import { findFileTreeItemByPath } from '~/features/editor/file-tree/file-tree'
 import { getSceneTreeChildren } from '~/features/editor/scene-panel/scene-panel'
 import { useSceneTree } from '~/features/editor/scene-panel/useSceneTree'
 import { useEditorDiagnosticsStore } from '~/stores/editor-diagnostics'
@@ -43,6 +45,26 @@ watch([scenePath, activeTabPath], ([root, path]) => {
   selectedItem = undefined
   pendingRevealPath = root && path ? AbsPath.from(path) : undefined
 }, { immediate: true, flush: 'sync' })
+
+const fileSystemEvents = useFileSystemEvents()
+const stopDirectoryRemoved = fileSystemEvents.on('directory:removed', ({ path }) => {
+  if (selectedItem && (selectedItem.path === path || selectedItem.path.startsWith(`${path}/`))) {
+    selectedItem = undefined
+  }
+})
+const stopDirectoryRenamed = fileSystemEvents.on('directory:renamed', ({ oldPath, newPath }) => {
+  if (!selectedItem || (selectedItem.path !== oldPath && !selectedItem.path.startsWith(`${oldPath}/`))) {
+    return
+  }
+  const path = AbsPath.join(newPath, AbsPath.relativize(selectedItem.path, oldPath))
+  selectedItem = scenePath.value && path.startsWith(`${scenePath.value}/`)
+    ? { ...selectedItem, path, name: AbsPath.basename(path) }
+    : undefined
+})
+onScopeDispose(() => {
+  stopDirectoryRemoved()
+  stopDirectoryRenamed()
+})
 
 function scrollToSelectedItem() {
   const viewport = fileTreeRef?.getViewportElement()
@@ -120,7 +142,15 @@ function handleAuxClick(item: FlattenedItem<ScenePanelTreeNode>) {
 function handleCreate(type: 'file' | 'folder') {
   let targetPath = scenePath.value
   if (selectedItem) {
-    targetPath = selectedItem.isDir ? selectedItem.path : AbsPath.parent(selectedItem.path)
+    const currentItem = findFileTreeItemByPath(items.value, selectedItem.path, {
+      getChildren: getSceneTreeChildren,
+      getPath: item => item.path,
+    })
+    if (!currentItem) {
+      selectedItem = undefined
+      return
+    }
+    targetPath = currentItem.isDir ? currentItem.path : AbsPath.parent(currentItem.path)
   }
   if (targetPath) {
     void fileTreeRef?.startCreating(targetPath, type)

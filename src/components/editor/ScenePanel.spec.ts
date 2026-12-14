@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 
 import { renderInBrowser } from '~/__tests__/browser-render'
+import { useFileSystemEvents } from '~/composables/useFileSystemEvents'
 import { AbsPath } from '~/domain/path'
 import { useEditorUIStateStore } from '~/stores/editor-ui-state'
 
@@ -105,6 +106,56 @@ describe('ScenePanel', () => {
     await expect.element(input).toHaveFocus()
     await input.fill('branch.txt')
     await expect.element(input).toHaveClass('text-destructive')
+  })
+
+  it('选中的目录删除后，新建不再读取或使用旧目录', async () => {
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-selected', 'true')
+
+    getFolderContents.mockResolvedValueOnce([entry(start), entry(otherChapter, true)])
+    useFileSystemEvents().emit({ type: 'directory:removed', path: chapter })
+    await expect.element(sceneRow(chapter)).not.toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+
+    const input = page.getByRole('textbox')
+    await expect.element(input).toHaveFocus()
+    expect(input.element().closest('[role="treeitem"]')).toHaveAttribute('aria-level', '1')
+    expect(getFolderContents.mock.calls).not.toContainEqual([chapter])
+  })
+
+  it('选中的目录改名后，新建使用改名后的目录', async () => {
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-selected', 'true')
+
+    const renamed = AbsPath.append(root, 'renamed-chapter')
+    getFolderContents.mockResolvedValueOnce([entry(start), entry(renamed, true), entry(otherChapter, true)])
+    useFileSystemEvents().emit({ type: 'directory:renamed', oldPath: chapter, newPath: renamed })
+    await expect.element(sceneRow(renamed)).toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+
+    const input = page.getByRole('textbox')
+    await expect.element(input).toHaveFocus()
+    expect(input.element().closest('[role="treeitem"]')).toHaveAttribute('aria-level', '2')
+    expect(getFolderContents.mock.calls).toEqual([[root], [root], [renamed]])
+  })
+
+  it('刷新后选中的目录消失时，不沿用旧路径或直接改在根目录新建', async () => {
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-selected', 'true')
+
+    getFolderContents.mockResolvedValueOnce([entry(start), entry(otherChapter, true)])
+    await page.getByTestId('scene-panel-refresh').click()
+    await expect.element(sceneRow(chapter)).not.toBeInTheDocument()
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+
+    expect(page.getByRole('textbox').elements()).toEqual([])
+    expect(getFolderContents.mock.calls).toEqual([[root], [root]])
   })
 
   it('定位到折叠分支失败时可就地重试，成功后选中目标文件', async () => {
