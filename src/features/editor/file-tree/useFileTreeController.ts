@@ -473,6 +473,10 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
 
   let createRequest = 0
 
+  function cancelPendingCreate(): void {
+    createRequest++
+  }
+
   async function startCreating(parentPath: string, type: 'file' | 'folder'): Promise<void> {
     const request = ++createRequest
     const createStart = resolveFileTreeCreateStart({
@@ -751,7 +755,7 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
     }
   })
   onScopeDispose(() => {
-    createRequest++
+    cancelPendingCreate()
     stopDirectoryRenamedListener()
   })
 
@@ -775,7 +779,7 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
   }, { deep: true })
 
   function collapseAll(): void {
-    createRequest++
+    cancelPendingCreate()
     expanded.value = []
   }
 
@@ -807,6 +811,7 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
     renameState,
     sortedItems,
     cancelCreating,
+    cancelPendingCreate,
     collapseAll,
     expandDirectories,
     getItemChildren,

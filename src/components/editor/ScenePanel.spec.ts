@@ -108,6 +108,27 @@ describe('ScenePanel', () => {
     await expect.element(input).toHaveClass('text-destructive')
   })
 
+  it('等待读取时切换标签，不再显示旧目录的新建输入框', async () => {
+    const pending = Promise.withResolvers<ScenePanelTreeNode[]>()
+    getFolderContents.mockImplementation(path => path === chapter ? pending.promise : Promise.resolve(listings.get(path) ?? []))
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+    await expect.poll(() => getFolderContents.mock.calls.at(-1)).toEqual([chapter])
+
+    tabs.activeTab = { path: start }
+    const currentRow = sceneRow(start)
+    await expect.element(currentRow).toHaveAttribute('aria-selected', 'true')
+    const currentElement = currentRow.element() as HTMLElement
+    currentElement.focus()
+    pending.resolve([entry(branch)])
+
+    await expect.element(sceneRow(branch)).toBeVisible()
+    await expect.element(page.getByRole('textbox')).not.toBeInTheDocument()
+    await expect.element(currentRow).toHaveFocus()
+  })
+
   it('全部折叠后仍在选中场景所在的深层目录新建', async () => {
     const nested = AbsPath.append(chapter, 'nested')
     const scene = AbsPath.append(nested, 'ending.txt')

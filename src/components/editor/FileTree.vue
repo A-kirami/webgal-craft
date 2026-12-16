@@ -110,6 +110,7 @@ const {
   renameState,
   sortedItems,
   cancelCreating,
+  cancelPendingCreate,
   collapseAll,
   expandDirectories,
   getItemChildren,
@@ -165,6 +166,7 @@ const fileTreeViewportRef = computed(() => getViewportElement())
 // 暴露创建入口和折叠操作给父组件，便于 toolbar / 快捷键触发
 defineExpose({
   startCreating,
+  cancelPendingCreate,
   collapseAll,
   expandDirectories,
   getViewportElement,

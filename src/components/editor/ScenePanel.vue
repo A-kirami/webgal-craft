@@ -45,6 +45,7 @@ let pendingAction = $shallowRef<SceneTreeAction>()
 const activeTabPath = computed(() => tabsStore.activeTab?.path)
 
 watch([scenePath, activeTabPath], ([root, path]) => {
+  fileTreeRef?.cancelPendingCreate()
   selectedItem = undefined
   pendingAction = root && path ? { kind: 'reveal', path: AbsPath.from(path) } : undefined
 }, { immediate: true, flush: 'sync' })
