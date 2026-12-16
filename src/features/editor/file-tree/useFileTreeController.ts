@@ -39,11 +39,6 @@ interface PendingRenameResult {
   nextName: string
 }
 
-interface PendingDirectoryExpandedRewrite {
-  newPath: string
-  oldPath: string
-}
-
 interface FileTreeScrollContext {
   gameId: string
   treeName: string
@@ -60,6 +55,8 @@ interface UseFileTreeControllerOptions<T extends object> {
   defaultFileNameParts?: FileTreeDefaultFileNameParts | (() => FileTreeDefaultFileNameParts)
   defaultFileNamePartsFallback: () => FileTreeDefaultFileNameParts
   fileTreeContainerRef: ReadonlyRefLike<HTMLElement | null | undefined>
+  ensureDirectory?: (path: string) => Promise<boolean> | undefined
+  getChildren?: () => ((item: T) => T[] | undefined) | undefined
   getKey: (item: T) => string
   inputRef: ReadonlyRefLike<unknown>
   items: () => T[]
@@ -143,16 +140,16 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
   }
 
   function getItemChildren(item: T): T[] | undefined {
+    const getChildren = options.getChildren?.()
+    if (getChildren) {
+      return getChildren(item)
+    }
     const { children } = asRecord(item)
     return Array.isArray(children) ? children as T[] : undefined
   }
 
-  function hasItemChildren(item: T): boolean {
-    return Array.isArray(asRecord(item).children)
-  }
-
   const treeAccessor: SortableItemAccessor<T> = {
-    isDirectory: item => hasItemChildren(item),
+    isDirectory: item => getItemChildren(item) !== undefined,
     name: item => getItemName(item),
     size: item => asRecord(item).size as number | undefined,
     modifiedAt: item => asRecord(item).modifiedAt as number | undefined,
@@ -235,7 +232,6 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
     isInProgress: false,
   })
   const pendingRenameResult = ref<PendingRenameResult>()
-  const pendingDirectoryExpandedRewrite = ref<PendingDirectoryExpandedRewrite>()
   const restoredScrollContext = ref<FileTreeScrollRestoreMarker>()
 
   const BLUR_CANCEL_DELAY = 50
@@ -475,11 +471,14 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
 
   const expanded = ref<string[]>(resolveExpandedState())
 
-  function startCreating(parentPath: string, type: 'file' | 'folder'): void {
-    createState.value.isStarting = true
-    createState.value.parentPath = parentPath
-    createState.value.type = type
+  let createRequest = 0
 
+  function cancelPendingCreate(): void {
+    createRequest++
+  }
+
+  async function startCreating(parentPath: string, type: 'file' | 'folder'): Promise<void> {
+    const request = ++createRequest
     const createStart = resolveFileTreeCreateStart({
       accessor: fileTreeItemAccessor,
       defaultFileNameParts: getDefaultFileNameParts(),
@@ -488,11 +487,23 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
       parentPath,
       type,
     })
-    createState.value.value = createStart.value
-
-    if (createStart.expandParentKey && !expanded.value.includes(createStart.expandParentKey)) {
-      expanded.value = [...expanded.value, createStart.expandParentKey]
+    if (createStart.expandParentKey) {
+      expandDirectory(createStart.expandParentKey)
     }
+    const ready = options.ensureDirectory?.(parentPath)
+    if (ready) {
+      if (!await ready || request !== createRequest) {
+        return
+      }
+      const parentKey = createStart.expandParentKey
+      if (parentKey && (!expanded.value.includes(parentKey) || !findFileTreeItemByPath(options.items(), parentPath, fileTreeItemAccessor))) {
+        return
+      }
+    }
+    createState.value.isStarting = true
+    createState.value.parentPath = parentPath
+    createState.value.type = type
+    createState.value.value = createStart.value
 
     nextTick(() => {
       createState.value.isStarting = false
@@ -643,11 +654,11 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
   }
 
   function handleContextMenuCreateFile(fileItem: { path: string }): void {
-    startCreating(fileItem.path, 'file')
+    void startCreating(fileItem.path, 'file')
   }
 
   function handleContextMenuCreateFolder(fileItem: { path: string }): void {
-    startCreating(fileItem.path, 'folder')
+    void startCreating(fileItem.path, 'folder')
   }
 
   function canDropFileSystemItems(
@@ -669,12 +680,15 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
     )
   }
 
-  function expandDirectory(path: string): void {
-    if (!path || expanded.value.includes(path)) {
-      return
+  function expandDirectories(paths: readonly string[]): void {
+    const newPaths = paths.filter(path => path && !expanded.value.includes(path))
+    if (newPaths.length > 0) {
+      expanded.value = [...expanded.value, ...newPaths]
     }
+  }
 
-    expanded.value = [...expanded.value, path]
+  function expandDirectory(path: string): void {
+    expandDirectories([path])
   }
 
   async function moveFileSystemItems(payload: FileSystemDragPayload, targetDirectoryPath: string): Promise<void> {
@@ -736,28 +750,17 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
   }, { immediate: true })
 
   const stopDirectoryRenamedListener = fileSystemEvents.on('directory:renamed', (event) => {
-    pendingDirectoryExpandedRewrite.value = {
-      newPath: event.newPath,
-      oldPath: event.oldPath,
+    if (expanded.value.some(path => path === event.oldPath || path.startsWith(`${event.oldPath}/`))) {
+      expanded.value = rewriteExpandedKeysForDirectoryRename(expanded.value, event.oldPath, event.newPath)
     }
   })
-  onScopeDispose(stopDirectoryRenamedListener)
+  onScopeDispose(() => {
+    cancelPendingCreate()
+    stopDirectoryRenamedListener()
+  })
 
   watch(() => options.items(), (items) => {
     nextTick(restoreScrollPosition)
-
-    const pendingExpandedRewrite = pendingDirectoryExpandedRewrite.value
-    if (pendingExpandedRewrite) {
-      const renamedDirectory = findFileTreeItemByPath(items, pendingExpandedRewrite.newPath, fileTreeItemAccessor)
-      if (renamedDirectory) {
-        expanded.value = rewriteExpandedKeysForDirectoryRename(
-          expanded.value,
-          pendingExpandedRewrite.oldPath,
-          pendingExpandedRewrite.newPath,
-        )
-        pendingDirectoryExpandedRewrite.value = undefined
-      }
-    }
 
     const pending = pendingRenameResult.value
     if (!pending) {
@@ -776,6 +779,7 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
   }, { deep: true })
 
   function collapseAll(): void {
+    cancelPendingCreate()
     expanded.value = []
   }
 
@@ -807,7 +811,10 @@ export function useFileTreeController<T extends object>(options: UseFileTreeCont
     renameState,
     sortedItems,
     cancelCreating,
+    cancelPendingCreate,
     collapseAll,
+    expandDirectories,
+    getItemChildren,
     getItemName,
     getRootPath,
     getViewportElement,

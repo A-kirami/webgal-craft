@@ -860,7 +860,6 @@ edit:
       collapseAll: Collapse All
       empty: No scenes yet
       expand: Expand Scene List
-      loading: Loading scenes…
       refresh: Refresh
       title: Scenes
   empty:
@@ -997,6 +996,8 @@ edit:
     viewHistory: View Version History
     dragPreviewCount: "{count} file(s)"
     entryPointBadge: Entry point
+    directoryLoadFailed: Could not load the folder
+    retryDirectoryLoad: Retry
   previewPanel:
     preview: Preview
     connecting: Connecting

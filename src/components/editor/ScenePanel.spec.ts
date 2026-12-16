@@ -1,612 +1,302 @@
+import { createPinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { page } from 'vitest/browser'
+import { page, userEvent } from 'vitest/browser'
 
 import { renderInBrowser } from '~/__tests__/browser-render'
-
-const {
-  fileSystemEventHandlers,
-  fileSystemEventsOnMock,
-  gameSceneDirMock,
-  externalDropTargetPath,
-  scrollIntoViewMock,
-  useFileStoreMock,
-  useEditorDiagnosticsStoreMock,
-  useTabsStoreMock,
-  useWorkspaceStoreMock,
-} = vi.hoisted(() => ({
-  fileSystemEventHandlers: new Map<string, (event: unknown) => void>(),
-  fileSystemEventsOnMock: vi.fn(),
-  gameSceneDirMock: vi.fn(),
-  externalDropTargetPath: { value: undefined as string | undefined },
-  scrollIntoViewMock: vi.fn(),
-  useFileStoreMock: vi.fn(),
-  useEditorDiagnosticsStoreMock: vi.fn(),
-  useTabsStoreMock: vi.fn(),
-  useWorkspaceStoreMock: vi.fn(),
-}))
-
-vi.mock('@tauri-apps/plugin-log', () => ({
-  debug: vi.fn(),
-  error: vi.fn(),
-  info: vi.fn(),
-  trace: vi.fn(),
-  warn: vi.fn(),
-}))
-
-vi.mock('~/services/platform/app-paths', () => ({
-  defaultEngineSavePath: vi.fn(),
-  defaultGameSavePath: vi.fn(),
-  defaultTemplateSavePath: vi.fn(),
-  engineIconPath: vi.fn(),
-  engineTemplateDir: vi.fn(),
-  gameAssetDir: vi.fn((gamePath: string, assetType: string) => `${gamePath}/game/${assetType}`),
-  gameConfigPath: vi.fn((gamePath: string) => `${gamePath}/game/config.txt`),
-  gameCoverPath: vi.fn((gamePath: string, fileName: string) => `${gamePath}/game/background/${fileName}`),
-  gameIconPath: vi.fn((gamePath: string) => `${gamePath}/icons/favicon.ico`),
-  gameRootDir: vi.fn((gamePath: string) => `${gamePath}/game`),
-  gameSceneDir: gameSceneDirMock,
-  projectConfigPath: vi.fn((gamePath: string) => `${gamePath}/project.wgcp`),
-  templateManifestPath: vi.fn(),
-}))
-
-vi.mock('~/stores/file', () => ({
-  useFileStore: useFileStoreMock,
-}))
-
-vi.mock('~/stores/editor-diagnostics', () => ({
-  useEditorDiagnosticsStore: useEditorDiagnosticsStoreMock,
-}))
-
-vi.mock('~/stores/tabs', () => ({
-  useTabsStore: useTabsStoreMock,
-}))
-
-vi.mock('~/stores/workspace', () => ({
-  useWorkspaceStore: useWorkspaceStoreMock,
-}))
-
-vi.mock('~/composables/useFileSystemEvents', () => ({
-  useFileSystemEvents: () => ({
-    on: fileSystemEventsOnMock,
-  }),
-}))
-
-vi.mock('~/features/editor/external-file-import/useExternalFileDropImport', () => ({
-  useExternalFileDropImport: () => ({
-    targetDirectory: externalDropTargetPath,
-  }),
-}))
+import { useFileSystemEvents } from '~/composables/useFileSystemEvents'
+import { AbsPath } from '~/domain/path'
+import { useEditorUIStateStore } from '~/stores/editor-ui-state'
 
 import ScenePanel from './ScenePanel.vue'
 
-interface FileSystemItem {
-  id: string
-  isDir: boolean
-  name: string
-  path: string
+import type { ScenePanelTreeNode } from '~/features/editor/scene-panel/scene-panel'
+
+const mocks = vi.hoisted(() => ({
+  diagnostics: Object.assign(vi.fn(), { $id: 'editor-diagnostics' as const }),
+  file: Object.assign(vi.fn(), { $id: 'file' as const }),
+  modal: Object.assign(vi.fn(), { $id: 'modal' as const }),
+  tabs: Object.assign(vi.fn(), { $id: 'tabs' as const }),
+  workspace: Object.assign(vi.fn(), { $id: 'workspace' as const }),
+  dropTarget: { value: undefined as AbsPath | undefined },
+}))
+
+vi.mock(import('~/stores/editor-diagnostics'), () => ({ useEditorDiagnosticsStore: mocks.diagnostics }))
+vi.mock(import('~/stores/file'), () => ({ useFileStore: mocks.file }))
+vi.mock(import('~/stores/modal'), () => ({ useModalStore: mocks.modal }))
+vi.mock(import('~/stores/tabs'), () => ({ useTabsStore: mocks.tabs }))
+vi.mock(import('~/stores/workspace'), () => ({ useWorkspaceStore: mocks.workspace }))
+vi.mock(import('@tauri-apps/plugin-log'), async original => ({ ...await original(), warn: vi.fn() }))
+vi.mock(import('~/features/editor/external-file-import/useExternalFileDropImport'), () => ({
+  useExternalFileDropImport: () => ({ targetDirectory: shallowRef(mocks.dropTarget.value) }),
+}))
+
+const game = AbsPath.from('/games/demo')
+const root = AbsPath.from('/games/demo/game/scene')
+const chapter = AbsPath.append(root, 'chapter-1')
+const otherChapter = AbsPath.append(root, 'chapter-2')
+const start = AbsPath.append(root, 'start.txt')
+const branch = AbsPath.append(chapter, 'branch.txt')
+const listings = new Map([
+  [root, [entry(start), entry(chapter, true), entry(otherChapter, true)]],
+  [chapter, [entry(branch)]],
+])
+const getFolderContents = vi.fn<(path: AbsPath) => Promise<ScenePanelTreeNode[]>>()
+const openTab = vi.fn()
+const tabs = reactive({ activeTab: undefined as { path: AbsPath } | undefined, openTab })
+
+function entry(path: AbsPath, isDir = false): ScenePanelTreeNode {
+  return { id: path, isDir, name: AbsPath.basename(path), path }
 }
 
-interface TreeNode {
-  children?: TreeNode[]
-  id: string
-  name: string
-  path: string
+function sceneRow(path: AbsPath) {
+  return page.getByRole('treeitem').filter({ has: page.getByText(AbsPath.basename(path), { exact: true }) })
 }
 
-interface TestTab {
-  isPreview?: boolean
-  path: string
-}
-
-interface TestWorkspaceStore {
-  currentGame?: {
-    id: string
-    path: string
-  }
-}
-
-function createRect(rect: Partial<DOMRect>): DOMRect {
-  return {
-    bottom: rect.bottom ?? 0,
-    height: rect.height ?? 0,
-    left: rect.left ?? 0,
-    right: rect.right ?? 0,
-    toJSON: () => ({}),
-    top: rect.top ?? 0,
-    width: rect.width ?? 0,
-    x: rect.x ?? rect.left ?? 0,
-    y: rect.y ?? rect.top ?? 0,
-  } as DOMRect
-}
-
-function flattenNodes(items: TreeNode[]): TreeNode[] {
-  return items.flatMap(item => [
-    item,
-    ...(item.children ? flattenNodes(item.children) : []),
-  ])
-}
-
-const globalStubs = {
-  Button: defineComponent({
-    name: 'StubButton',
-    emits: ['click'],
-    setup(_, { attrs, emit, slots }) {
-      return () => h('button', {
-        ...attrs,
-        type: 'button',
-        onClick: (event: MouseEvent) => emit('click', event),
-      }, slots.default?.())
-    },
-  }),
-  FileTree: defineComponent({
-    name: 'StubFileTree',
-    props: {
-      itemBadgeText: {
-        type: Function,
-        default: undefined,
-      },
-      itemDimmed: {
-        type: Function,
-        default: undefined,
-      },
-      itemSeverity: {
-        type: Function,
-        default: undefined,
-      },
-      items: {
-        type: Array,
-        required: true,
-      },
-      selectedItem: {
-        type: Object,
-        default: undefined,
-      },
-      externalDropTargetPath: {
-        type: String,
-        default: undefined,
-      },
-    },
-    emits: ['auxclick', 'click', 'dblclick', 'update:selectedItem'],
-    setup(props, { emit, expose }) {
-      const viewportRef = shallowRef<HTMLElement>()
-
-      function setViewportElement(element: unknown) {
-        const viewport = element instanceof HTMLElement ? element : undefined
-        viewportRef.value = viewport
-        if (viewport) {
-          viewport.getBoundingClientRect = () => createRect({
-            bottom: 100,
-            height: 100,
-            right: 240,
-            width: 240,
-          })
-        }
-      }
-
-      function setSelectedElement(element: unknown) {
-        const selectedElement = element instanceof HTMLElement ? element : undefined
-        if (!selectedElement) {
-          return
-        }
-
-        selectedElement.getBoundingClientRect = () => createRect({
-          bottom: 226,
-          height: 26,
-          right: 240,
-          top: 200,
-          width: 240,
-          y: 200,
-        })
-        selectedElement.scrollIntoView = scrollIntoViewMock as typeof selectedElement.scrollIntoView
-      }
-
-      expose({
-        getViewportElement: () => viewportRef.value,
-      })
-
-      function renderItems(items: TreeNode[]) {
-        return flattenNodes(items).map((item) => {
-          const badgeText = (props.itemBadgeText as ((item: TreeNode) => string | undefined) | undefined)?.(item)
-          const isDimmed = (props.itemDimmed as ((item: TreeNode) => boolean) | undefined)?.(item) ?? false
-          const severity = (props.itemSeverity as ((item: TreeNode) => string | undefined) | undefined)?.(item)
-          const isSelected = (props.selectedItem as TreeNode | undefined)?.path === item.path
-
-          return h('div', {
-            key: item.path,
-          }, [
-            h('button', {
-              'ref': isSelected ? setSelectedElement : undefined,
-              'type': 'button',
-              'data-selected': isSelected ? '' : undefined,
-              'data-dimmed': isDimmed ? 'true' : 'false',
-              'data-diagnostic-severity': severity,
-              'onClick': () => emit('click', {
-                hasChildren: Array.isArray(item.children),
-                value: item,
-              }),
-            }, item.name),
-            badgeText ? h('span', badgeText) : undefined,
-          ])
-        })
-      }
-
-      return () => h('div', {
-        'ref': setViewportElement,
-        'data-testid': 'scene-panel-viewport',
-      }, [
-        h('output', {
-          'data-testid': 'scene-panel-external-drop-target',
-          'data-path': props.externalDropTargetPath ?? '',
-        }),
-        ...renderItems(props.items as TreeNode[]),
-      ])
-    },
-  }),
-}
-
-function createFileStore() {
-  const entries = new Map<string, FileSystemItem[]>([
-    ['/games/demo/game/scene', [
-      {
-        id: 'start',
-        isDir: false,
-        name: 'start.txt',
-        path: '/games/demo/game/scene/start.txt',
-      },
-      {
-        id: 'chapter',
-        isDir: true,
-        name: 'chapter-1',
-        path: '/games/demo/game/scene/chapter-1',
-      },
-    ]],
-    ['/games/demo/game/scene/chapter-1', [
-      {
-        id: 'branch',
-        isDir: false,
-        name: 'branch.txt',
-        path: '/games/demo/game/scene/chapter-1/branch.txt',
-      },
-    ]],
-  ])
-
-  return {
-    getFolderContents: vi.fn(async (path: string) => entries.get(path) ?? []),
-    initialized: Promise.resolve(),
-  }
-}
-
-function createTabsStore(activeTab?: TestTab) {
-  return reactive({
-    activeTab,
-    tabs: [] as TestTab[],
-    findTabIndex: vi.fn(() => -1),
-    openTab: vi.fn(),
-    fixPreviewTab: vi.fn(),
-  })
+async function focusChapter() {
+  const row = sceneRow(chapter)
+  await expect.element(row).toBeVisible()
+  const element = await row.element() as HTMLElement
+  element.focus()
 }
 
 describe('ScenePanel', () => {
   beforeEach(() => {
-    vi.resetAllMocks()
-    fileSystemEventHandlers.clear()
-    externalDropTargetPath.value = undefined
+    mocks.dropTarget.value = undefined
+    getFolderContents.mockReset().mockImplementation(async path => listings.get(path) ?? [])
+    openTab.mockClear()
+    tabs.activeTab = undefined
+    mocks.file.mockReturnValue({ initialized: Promise.resolve(), getFolderContents, invalidateFolderContents: vi.fn() })
+    mocks.diagnostics.mockReturnValue({ getHighestSeverity: (path: AbsPath) => path === start ? 'error' : undefined })
+    mocks.tabs.mockReturnValue(tabs)
+    mocks.workspace.mockReturnValue({ currentGame: { id: 'demo', path: game } })
+  })
 
-    fileSystemEventsOnMock.mockImplementation((eventType: string, handler: (event: unknown) => void) => {
-      fileSystemEventHandlers.set(eventType, handler)
-      return () => {
-        fileSystemEventHandlers.delete(eventType)
+  it('首屏只读取根目录，键盘展开只读取当前文件夹', async () => {
+    await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    expect(getFolderContents.mock.calls).toEqual([[root]])
+    await focusChapter()
+    await userEvent.keyboard('{ArrowRight}')
+
+    await expect.element(sceneRow(branch)).toBeVisible()
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter]])
+  })
+
+  it('初次挂载恢复已保存的展开状态', async () => {
+    const pinia = createPinia()
+    useEditorUIStateStore(pinia).setFileTreeExpanded('demo', 'scene', [chapter])
+    await renderInBrowser(ScenePanel, { browser: { pinia } })
+
+    await expect.element(sceneRow(branch)).toBeVisible()
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter]])
+  })
+
+  it('新建等待同级文件加载后聚焦输入框并检查重名', async () => {
+    const pending = Promise.withResolvers<ScenePanelTreeNode[]>()
+    getFolderContents.mockImplementation(path => path === chapter ? pending.promise : Promise.resolve(listings.get(path) ?? []))
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+    expect(page.getByRole('textbox').elements()).toEqual([])
+
+    pending.resolve([entry(branch)])
+    const input = page.getByRole('textbox')
+    await expect.element(input).toHaveFocus()
+    await input.fill('branch.txt')
+    await expect.element(input).toHaveClass('text-destructive')
+  })
+
+  it('等待读取时切换标签，不再显示旧目录的新建输入框', async () => {
+    const pending = Promise.withResolvers<ScenePanelTreeNode[]>()
+    getFolderContents.mockImplementation(path => path === chapter ? pending.promise : Promise.resolve(listings.get(path) ?? []))
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+    await expect.poll(() => getFolderContents.mock.calls.at(-1)).toEqual([chapter])
+
+    tabs.activeTab = { path: start }
+    const currentRow = sceneRow(start)
+    await expect.element(currentRow).toHaveAttribute('aria-selected', 'true')
+    const currentElement = currentRow.element() as HTMLElement
+    currentElement.focus()
+    pending.resolve([entry(branch)])
+
+    await expect.element(sceneRow(branch)).toBeVisible()
+    await expect.element(page.getByRole('textbox')).not.toBeInTheDocument()
+    await expect.element(currentRow).toHaveFocus()
+  })
+
+  it('全部折叠后仍在选中场景所在的深层目录新建', async () => {
+    const nested = AbsPath.append(chapter, 'nested')
+    const scene = AbsPath.append(nested, 'ending.txt')
+    getFolderContents.mockImplementation(async (path) => {
+      if (path === chapter) {
+        return [entry(nested, true)]
       }
+      return path === nested ? [entry(scene)] : listings.get(path) ?? []
     })
+    await renderInBrowser(ScenePanel)
+    tabs.activeTab = { path: scene }
+    await expect.element(sceneRow(scene)).toHaveAttribute('aria-selected', 'true')
 
-    gameSceneDirMock.mockReturnValue('/games/demo/game/scene')
-    useFileStoreMock.mockReturnValue(createFileStore())
-    useEditorDiagnosticsStoreMock.mockReturnValue({
-      getHighestSeverity: vi.fn(() => undefined),
-    })
-    useTabsStoreMock.mockReturnValue(createTabsStore())
-    useWorkspaceStoreMock.mockReturnValue(reactive({
-      currentGame: {
-        id: 'game-1',
-        path: '/games/demo',
-      },
-    }))
+    await page.getByRole('button', { name: 'edit.flowchart.sceneDock.collapseAll' }).click()
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
+
+    const input = page.getByRole('textbox')
+    await expect.element(input).toHaveFocus()
+    expect(input.element().closest('[role="treeitem"]')).toHaveAttribute('aria-level', '3')
+    await expect.element(sceneRow(scene)).toHaveAttribute('aria-selected', 'true')
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter], [nested]])
   })
 
-  it('会读取场景目录并渲染文件树', async () => {
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
+  it('选中的目录删除后，新建不再读取或使用旧目录', async () => {
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-selected', 'true')
 
-    await expect.element(page.getByText('start.txt')).toBeVisible()
-    await expect.element(page.getByText('branch.txt')).toBeVisible()
+    getFolderContents.mockResolvedValueOnce([entry(start), entry(otherChapter, true)])
+    useFileSystemEvents().emit({ type: 'directory:removed', path: chapter })
+    await expect.element(sceneRow(chapter)).not.toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
 
-    const fileStore = useFileStoreMock.mock.results[0]?.value as ReturnType<typeof createFileStore>
-    expect(fileStore.getFolderContents).toHaveBeenCalledWith('/games/demo/game/scene')
-    expect(fileStore.getFolderContents).toHaveBeenCalledWith('/games/demo/game/scene/chapter-1')
+    const input = page.getByRole('textbox')
+    await expect.element(input).toHaveFocus()
+    expect(input.element().closest('[role="treeitem"]')).toHaveAttribute('aria-level', '1')
+    expect(getFolderContents.mock.calls).not.toContainEqual([chapter])
   })
 
-  it('会把外部拖拽目标传给文件树', async () => {
-    externalDropTargetPath.value = '/games/demo/game/scene/chapter-1'
+  it('选中的目录改名后，新建使用改名后的目录', async () => {
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-selected', 'true')
 
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
+    const renamed = AbsPath.append(root, 'renamed-chapter')
+    getFolderContents.mockResolvedValueOnce([entry(start), entry(renamed, true), entry(otherChapter, true)])
+    useFileSystemEvents().emit({ type: 'directory:renamed', oldPath: chapter, newPath: renamed })
+    await expect.element(sceneRow(renamed)).toHaveAttribute('aria-selected', 'true')
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
 
-    await expect.element(page.getByTestId('scene-panel-external-drop-target'))
-      .toHaveAttribute('data-path', '/games/demo/game/scene/chapter-1')
+    const input = page.getByRole('textbox')
+    await expect.element(input).toHaveFocus()
+    expect(input.element().closest('[role="treeitem"]')).toHaveAttribute('aria-level', '2')
+    expect(getFolderContents.mock.calls).toEqual([[root], [root], [renamed]])
   })
 
-  it('只给诊断索引中存在问题的已分析场景文件着色', async () => {
-    useEditorDiagnosticsStoreMock.mockReturnValue({
-      getHighestSeverity: (path: string) => path.endsWith('/start.txt') ? 'error' : undefined,
-    })
+  it('刷新后选中的目录消失时，不沿用旧路径或直接改在根目录新建', async () => {
+    await renderInBrowser(ScenePanel)
+    await focusChapter()
+    await userEvent.keyboard('{Space}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-selected', 'true')
 
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
+    getFolderContents.mockResolvedValueOnce([entry(start), entry(otherChapter, true)])
+    await page.getByTestId('scene-panel-refresh').click()
+    await expect.element(sceneRow(chapter)).not.toBeInTheDocument()
+    await page.getByRole('button', { name: 'edit.fileTree.newFile', exact: true }).click()
 
-    await expect.element(page.getByText('start.txt')).toBeVisible()
-
-    expect(page.getByText('start.txt').element()).toHaveAttribute('data-diagnostic-severity', 'error')
-    expect(page.getByText('branch.txt').element()).not.toHaveAttribute('data-diagnostic-severity')
-    expect(page.getByText('chapter-1').element()).not.toHaveAttribute('data-diagnostic-severity')
+    expect(page.getByRole('textbox').elements()).toEqual([])
+    expect(getFolderContents.mock.calls).toEqual([[root], [root]])
   })
 
-  it('点击文件时会通过 tabs store 打开标签页', async () => {
-    const tabsStore = createTabsStore()
+  it('定位到折叠分支失败时可就地重试，成功后选中目标文件', async () => {
+    getFolderContents.mockResolvedValueOnce(listings.get(root) ?? []).mockRejectedValueOnce(new Error('read denied'))
+    await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    tabs.activeTab = { path: branch }
 
-    useTabsStoreMock.mockReturnValue(tabsStore)
-
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
-
-    await page.getByText('start.txt').click()
-
-    expect(tabsStore.openTab).toHaveBeenCalledWith('start.txt', '/games/demo/game/scene/start.txt')
+    await expect.element(page.getByText('edit.fileTree.directoryLoadFailed')).toBeVisible()
+    await expect.element(sceneRow(otherChapter)).toHaveAttribute('aria-expanded', 'false')
+    await page.getByRole('button', { name: 'edit.fileTree.retryDirectoryLoad' }).click()
+    await expect.element(sceneRow(branch)).toHaveAttribute('aria-selected', 'true')
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter], [chapter]])
   })
 
-  it('会监听目录修改事件以刷新 overlay 视图', async () => {
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
+  it('键盘折叠读取失败的目录会取消定位，不会重新展开目录', async () => {
+    getFolderContents.mockResolvedValueOnce(listings.get(root) ?? []).mockRejectedValueOnce(new Error('read denied'))
+    await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    tabs.activeTab = { path: branch }
+    const retry = page.getByRole('button', { name: 'edit.fileTree.retryDirectoryLoad' })
+    await expect.element(retry).toBeVisible()
 
-    await expect.element(page.getByText('start.txt')).toBeVisible()
-    expect(fileSystemEventHandlers.get('directory:modified')).toBeTypeOf('function')
+    await focusChapter()
+    await userEvent.keyboard('{ArrowLeft}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(retry).not.toBeInTheDocument()
+
+    await userEvent.keyboard('{ArrowRight}')
+    await retry.click()
+    await expect.element(sceneRow(branch)).toHaveAttribute('aria-selected', 'false')
   })
 
-  it('点击刷新按钮会触发场景树重新读取', async () => {
-    const fileStore = createFileStore()
-    useFileStoreMock.mockReturnValue(fileStore)
+  it('入口徽标和诊断仅标在对应文件上，点击文件会打开标签页', async () => {
+    await renderInBrowser(ScenePanel)
+    const entryRow = sceneRow(start)
+    await expect.element(entryRow.getByText('edit.fileTree.entryPointBadge')).toBeVisible()
+    expect(entryRow.element().querySelector('[data-diagnostic-severity="error"]')).toHaveTextContent('start.txt')
+    await entryRow.click()
+    expect(openTab).toHaveBeenCalledWith('start.txt', start)
 
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
-
-    await expect.element(page.getByText('start.txt')).toBeVisible()
-    const initialCalls = fileStore.getFolderContents.mock.calls.length
-
-    const refreshButton = document.querySelector<HTMLButtonElement>('[data-testid="scene-panel-refresh"]')!
-    refreshButton.click()
-
-    await vi.waitFor(() => {
-      expect(fileStore.getFolderContents.mock.calls.length).toBeGreaterThan(initialCalls)
-    })
+    await sceneRow(chapter).click()
+    await expect.element(sceneRow(branch)).toBeVisible()
+    expect(sceneRow(branch).element().querySelector('[data-diagnostic-severity]')).toBeNull()
+    expect(sceneRow(chapter).element().querySelector('[data-diagnostic-severity]')).toBeNull()
   })
 
-  it('文件系统目录创建事件会触发场景树重新读取', async () => {
-    const fileStore = createFileStore()
-    useFileStoreMock.mockReturnValue(fileStore)
-
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
-
-    await expect.element(page.getByText('start.txt')).toBeVisible()
-    const initialCalls = fileStore.getFolderContents.mock.calls.length
-
-    fileSystemEventHandlers.get('directory:created')?.({
-      type: 'directory:created',
-      path: '/games/demo/game/scene/chapter-2',
-    })
-
-    await vi.waitFor(() => {
-      expect(fileStore.getFolderContents.mock.calls.length).toBeGreaterThan(initialCalls)
-    })
+  it('外部文件拖放目标在真实文件树中高亮', async () => {
+    mocks.dropTarget.value = chapter
+    await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(chapter)).toHaveClass('bg-accent')
+    await expect.element(sceneRow(otherChapter)).not.toHaveClass('bg-accent')
   })
 
-  it('active tab 路径变化时会滚动显示选中的场景文件', async () => {
-    const tabsStore = createTabsStore()
-    useTabsStoreMock.mockReturnValue(tabsStore)
+  it('手动刷新显示新的根目录条目，不展开折叠的目录', async () => {
+    await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(start)).toBeVisible()
+    const newScene = AbsPath.append(root, 'added.txt')
+    getFolderContents.mockResolvedValueOnce([...(listings.get(root) ?? []), entry(newScene)])
+    await page.getByTestId('scene-panel-refresh').click()
 
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
-
-    await expect.element(page.getByText('branch.txt')).toBeVisible()
-    expect(scrollIntoViewMock).not.toHaveBeenCalled()
-
-    tabsStore.activeTab = {
-      path: '/games/demo/game/scene/chapter-1/branch.txt',
-    }
-
-    await vi.waitFor(() => {
-      expect(scrollIntoViewMock).toHaveBeenCalledTimes(1)
-    })
+    await expect.element(sceneRow(newScene)).toBeVisible()
+    expect(getFolderContents.mock.calls).toEqual([[root], [root]])
   })
 
-  it('离开工作区时不会再用旧场景路径读取目录', async () => {
-    const fileStoreFixture = createFileStore()
-    const fileStore = reactive({
-      initialized: Promise.resolve(),
-      getFolderContents: fileStoreFixture.getFolderContents,
-    })
-    const workspaceStore = reactive<TestWorkspaceStore>({
-      currentGame: {
-        id: 'game-1',
-        path: '/games/demo',
-      },
-    })
-    useFileStoreMock.mockReturnValue(fileStore)
-    useWorkspaceStoreMock.mockReturnValue(workspaceStore)
+  it('切换到深层场景标签页只加载目标路径并滚动到选中项', async () => {
+    const rows = Array.from({ length: 24 }, (_, index) => entry(AbsPath.append(chapter, `a-${index}.txt`)))
+    getFolderContents.mockImplementation(async path => path === chapter ? [...rows, entry(branch)] : listings.get(path) ?? [])
+    const { container } = await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(start)).toBeVisible()
+    const viewport = container.querySelector<HTMLElement>('[data-reka-scroll-area-viewport]')!
+    viewport.style.height = '160px'
+    expect(viewport.scrollTop).toBe(0)
 
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
-
-    await expect.element(page.getByText('start.txt')).toBeVisible()
-    const callsBeforeLeave = fileStoreFixture.getFolderContents.mock.calls.length
-
-    // FileStore 在 CWD 清空时同步清掉 VFS 上下文并换代 initialized
-    workspaceStore.currentGame = undefined
-    fileStore.initialized = Promise.resolve()
-
-    // 等重算和旧读取的续体执行完
-    await nextTick()
-    await Promise.resolve()
-    await nextTick()
-
-    expect(fileStoreFixture.getFolderContents.mock.calls.length).toBe(callsBeforeLeave)
+    tabs.activeTab = { path: branch }
+    await expect.element(sceneRow(branch)).toHaveAttribute('aria-selected', 'true')
+    await expect.poll(() => viewport.scrollTop).toBeGreaterThan(0)
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter]])
   })
 
-  it('初始化完成前离开工作区不会继续读取旧目录', async () => {
-    let resolveInitialized!: () => void
-    const initialized = new Promise<void>((resolve) => {
-      resolveInitialized = resolve
-    })
-    const getFolderContents = vi.fn(async () => [])
-    const workspaceStore = reactive<TestWorkspaceStore>({
-      currentGame: {
-        id: 'game-1',
-        path: '/games/demo',
-      },
-    })
-    useFileStoreMock.mockReturnValue({
-      initialized,
-      getFolderContents,
-    })
-    useWorkspaceStoreMock.mockReturnValue(workspaceStore)
+  it('标签页切换后不展开旧目标尚未确认的祖先', async () => {
+    const nested = AbsPath.append(chapter, 'nested')
+    const oldTarget = AbsPath.append(nested, 'old.txt')
+    const pending = Promise.withResolvers<ScenePanelTreeNode[]>()
+    getFolderContents.mockImplementation(path => path === chapter ? pending.promise : Promise.resolve(listings.get(path) ?? []))
+    await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(start)).toBeVisible()
 
-    await renderInBrowser(ScenePanel, {
-      browser: {
-        i18nMode: 'localized',
-        messages: {
-          'zh-Hans': {
-            edit: {},
-          },
-        },
-      },
-      global: {
-        stubs: globalStubs,
-      },
-    })
+    tabs.activeTab = { path: oldTarget }
+    await expect.poll(() => getFolderContents.mock.calls.at(-1)).toEqual([chapter])
+    tabs.activeTab = { path: start }
+    await expect.element(sceneRow(start)).toHaveAttribute('aria-selected', 'true')
+    pending.resolve([entry(nested, true)])
 
-    // 等待场景树进入等待 FileStore 初始化的状态
-    await vi.waitFor(() => {
-      expect(document.querySelector<HTMLButtonElement>('[data-testid="scene-panel-refresh"]')?.disabled).toBe(true)
-    })
-    expect(getFolderContents).not.toHaveBeenCalled()
-
-    // FileStore 清空工作区时会兑现上一代 initialized，放行仍在等待的旧读取
-    workspaceStore.currentGame = undefined
-    resolveInitialized()
-
-    // 等重算和旧读取的续体执行完
-    await nextTick()
-    await Promise.resolve()
-    await nextTick()
-
-    expect(getFolderContents).not.toHaveBeenCalled()
+    await expect.element(sceneRow(nested)).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(sceneRow(start)).toHaveAttribute('aria-selected', 'true')
+    expect(getFolderContents.mock.calls).toEqual([[root], [chapter]])
   })
 })

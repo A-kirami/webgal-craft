@@ -818,6 +818,80 @@ describe('useFileStore', () => {
     expect(sameItem?.path).toBe('C:/workspace/game/scene.txt')
   })
 
+  it('失效单个目录会重新列举，并保留未失效子目录的缓存', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const chapter = AbsPath.append(scene, 'chapter')
+    let added = false
+    vfsListDirMock.mockImplementation(async ({ relPath }) => {
+      if (relPath === 'game') {
+        return [createVfsEntry('scene', true)]
+      }
+      if (relPath === 'game/scene') {
+        return added ? [createVfsEntry('chapter', true), createVfsEntry('new.txt', false)] : [createVfsEntry('chapter', true)]
+      }
+      return [createVfsEntry('chapter.txt', false)]
+    })
+
+    const store = useFileStore()
+    await store.initialized
+    await store.getFolderContents(scene)
+    await store.getFolderContents(chapter)
+    added = true
+    store.invalidateFolderContents(scene)
+
+    const sceneEntries = await store.getFolderContents(scene)
+    const chapterEntries = await store.getFolderContents(chapter)
+    expect(sceneEntries.map(item => item.name)).toEqual(['chapter', 'new.txt'])
+    expect(chapterEntries.map(item => item.name)).toEqual(['chapter.txt'])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual([
+      'game', 'game/scene', 'game/scene/chapter', 'game/scene',
+    ])
+  })
+
+  it('列举失效但没有替代请求时，并发等待方共享重读并得到新内容', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const oldListing = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('scene', true)])
+      .mockReturnValueOnce(oldListing.promise)
+      .mockResolvedValueOnce([createVfsEntry('new.txt', false)])
+    const store = useFileStore()
+    await store.initialized
+    const first = store.getFolderContents(scene)
+    const second = store.getFolderContents(scene)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(2))
+
+    store.invalidateFolderContents(scene)
+    oldListing.resolve([createVfsEntry('old.txt', false)])
+
+    const snapshots = await Promise.all([first, second])
+    expect(snapshots.map(entries => entries.map(item => item.name))).toEqual([['new.txt'], ['new.txt']])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual(['game', 'game/scene', 'game/scene'])
+  })
+
+  it('切换工程后旧请求明确失败，不返回空目录或在新工程重读', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const oldListing = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('scene', true)])
+      .mockReturnValueOnce(oldListing.promise)
+      .mockResolvedValueOnce([])
+    const store = useFileStore()
+    await store.initialized
+    const staleRead = store.getFolderContents(scene)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(2))
+
+    workspaceStoreState.currentGame = { path: '/workspace-b' }
+    workspaceStoreState.CWD = '/workspace-b'
+    await store.initialized
+    oldListing.resolve([createVfsEntry('old.txt', false)])
+
+    await expect(staleRead).rejects.toThrow('目录已变更，读取结果已失效')
+    expect(vfsListDirMock.mock.calls.map(([args]) => [args.projectPath, args.relPath])).toEqual([
+      ['/workspace', 'game'], ['/workspace', 'game/scene'], ['/workspace-b', 'game'],
+    ])
+  })
+
   it('并发 getFolderContents 不会因加载锁缺失而返回空列表', async () => {
     let callCount = 0
     let resolveListDir: ((value: VfsDirEntry[]) => void) | undefined
@@ -861,6 +935,98 @@ describe('useFileStore', () => {
       templatePath: undefined,
       relPath: 'game/scene',
     })
+  })
+
+  it('目录与部分子项被 LRU 驱逐后，并发读取仍返回完整列举', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const listing = Array.from({ length: 5001 }, (_, index) => createVfsEntry(`scene-${index}.txt`, false))
+    vfsListDirMock.mockResolvedValueOnce([createVfsEntry('scene', true)]).mockResolvedValueOnce(listing)
+    const store = useFileStore()
+    await store.initialized
+
+    const snapshots = await Promise.all([store.getFolderContents(scene), store.getFolderContents(scene)])
+    const expected = listing.map(item => item.name)
+    expect(snapshots.map(entries => entries.map(item => item.name))).toEqual([expected, expected])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual(['game', 'game/scene'])
+  })
+
+  it('父目录确认子目录被同名文件替换时，拒绝该目录和后代的旧列举', async () => {
+    const game = AbsPath.from('/workspace/game')
+    const chapter = AbsPath.append(game, 'chapter.txt')
+    const nested = AbsPath.append(chapter, 'nested')
+    const oldChapter = createDeferred<VfsDirEntry[]>()
+    const oldNested = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('chapter.txt', true)])
+      .mockReturnValueOnce(oldChapter.promise)
+      .mockReturnValueOnce(oldNested.promise)
+      .mockResolvedValueOnce([createVfsEntry('chapter.txt', false)])
+    const store = useFileStore()
+    await store.initialized
+    const chapterRead = store.getFolderContents(chapter)
+    const nestedRead = store.getFolderContents(nested)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(3))
+
+    store.invalidateFolderContents(game)
+    await expect(store.getFolderContents(game)).resolves.toEqual([expect.objectContaining({ path: chapter, isDir: false })])
+    const newRead = store.getFolderContents(chapter)
+    oldChapter.resolve([createVfsEntry('nested', true)])
+    oldNested.resolve([createVfsEntry('stale.txt', false)])
+
+    await Promise.all([
+      expect(newRead).rejects.toThrow('路径不是目录'),
+      expect(chapterRead).rejects.toThrow('目录已变更，读取结果已失效'),
+      expect(nestedRead).rejects.toThrow('目录已变更，读取结果已失效'),
+    ])
+    expect(vfsListDirMock).toHaveBeenCalledTimes(4)
+  })
+
+  it('列举期间删除目录，即使旧列举成功也不返回其结果', async () => {
+    const scene = AbsPath.from('/workspace/game/scene')
+    const oldListing = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock.mockResolvedValueOnce([createVfsEntry('scene', true)]).mockReturnValueOnce(oldListing.promise)
+    const store = useFileStore()
+    await store.initialized
+    const pending = store.getFolderContents(scene)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(2))
+
+    await store.deleteEntry(scene, false)
+    oldListing.resolve([createVfsEntry('old.txt', false)])
+
+    await expect(pending).rejects.toThrow('目录已变更，读取结果已失效')
+    expect(store.getItemByPath(AbsPath.append(scene, 'old.txt'))).toBeUndefined()
+    expect(vfsListDirMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('LRU 驱逐后重读父目录，删除在途子目录不会留下缓存条目', async () => {
+    const game = AbsPath.from('/workspace/game')
+    const parent = AbsPath.append(game, 'scene')
+    const chapter = AbsPath.append(parent, 'chapter')
+    const bulk = AbsPath.append(game, 'bulk')
+    const pending = createDeferred<VfsDirEntry[]>()
+    const chapterListing = [createVfsEntry('chapter', true)]
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('scene', true), createVfsEntry('bulk', true)])
+      .mockResolvedValueOnce(chapterListing)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Array.from({ length: 5001 }, (_, index) => createVfsEntry(`file-${index}.txt`, false)))
+      .mockResolvedValueOnce(chapterListing)
+    const store = useFileStore()
+    await store.initialized
+    await store.getFolderContents(parent)
+    const chapterRead = store.getFolderContents(chapter)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(3))
+
+    await store.getFolderContents(bulk)
+    await expect(store.getFolderContents(parent)).resolves.toEqual([expect.objectContaining({ path: chapter })])
+    await store.deleteEntry(chapter, false)
+    pending.resolve([createVfsEntry('old.txt', false)])
+
+    await expect(chapterRead).rejects.toThrow('目录已变更，读取结果已失效')
+    await expect(store.getFolderContents(parent)).resolves.toEqual([])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual([
+      'game', 'game/scene', 'game/scene/chapter', 'game/bulk', 'game/scene',
+    ])
   })
 
   it('子项全部被 LRU 驱逐后 getFolderContents 会自动重新加载', async () => {
