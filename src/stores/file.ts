@@ -377,7 +377,6 @@ export const useFileStore = defineStore('file', () => {
 
   function createFileSystemItemFromVfsEntry(entry: VfsDirEntry, parentPath: AbsPath, parentId: string | undefined): FileSystemItem {
     const path = AbsPath.append(parentPath, entry.name)
-    const id = getOrCreateItemId(path)
     const metadata = {
       size: entry.size,
       modifiedAt: entry.modifiedAt,
@@ -385,13 +384,15 @@ export const useFileStore = defineStore('file', () => {
     }
 
     if (entry.isDir) {
-      const directory = items.get(id)
+      const directory = getItemByPath(path)
       if (directory?.isDir) {
+        // An active read retains the directory even if the LRU evicted its path mapping.
+        pathToId.set(path, directory.id)
         Object.assign(directory, metadata, { parentId, source: entry.source })
         return directory
       }
       return {
-        id,
+        id: getOrCreateItemId(path),
         name: entry.name,
         path,
         parentId,
@@ -405,7 +406,7 @@ export const useFileStore = defineStore('file', () => {
 
     discardDirectoryReads(path)
     return {
-      id,
+      id: getOrCreateItemId(path),
       name: entry.name,
       path,
       parentId,

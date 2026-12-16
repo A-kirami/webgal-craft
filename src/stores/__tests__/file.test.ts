@@ -998,6 +998,37 @@ describe('useFileStore', () => {
     expect(vfsListDirMock).toHaveBeenCalledTimes(2)
   })
 
+  it('LRU 驱逐后重读父目录，删除在途子目录不会留下缓存条目', async () => {
+    const game = AbsPath.from('/workspace/game')
+    const parent = AbsPath.append(game, 'scene')
+    const chapter = AbsPath.append(parent, 'chapter')
+    const bulk = AbsPath.append(game, 'bulk')
+    const pending = createDeferred<VfsDirEntry[]>()
+    const chapterListing = [createVfsEntry('chapter', true)]
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('scene', true), createVfsEntry('bulk', true)])
+      .mockResolvedValueOnce(chapterListing)
+      .mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce(Array.from({ length: 5001 }, (_, index) => createVfsEntry(`file-${index}.txt`, false)))
+      .mockResolvedValueOnce(chapterListing)
+    const store = useFileStore()
+    await store.initialized
+    await store.getFolderContents(parent)
+    const chapterRead = store.getFolderContents(chapter)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(3))
+
+    await store.getFolderContents(bulk)
+    await expect(store.getFolderContents(parent)).resolves.toEqual([expect.objectContaining({ path: chapter })])
+    await store.deleteEntry(chapter, false)
+    pending.resolve([createVfsEntry('old.txt', false)])
+
+    await expect(chapterRead).rejects.toThrow('目录已变更，读取结果已失效')
+    await expect(store.getFolderContents(parent)).resolves.toEqual([])
+    expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual([
+      'game', 'game/scene', 'game/scene/chapter', 'game/bulk', 'game/scene',
+    ])
+  })
+
   it('子项全部被 LRU 驱逐后 getFolderContents 会自动重新加载', async () => {
     vfsListDirMock.mockImplementation(async ({ relPath }) => (
       relPath === 'game'
