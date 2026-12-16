@@ -950,6 +950,37 @@ describe('useFileStore', () => {
     expect(vfsListDirMock.mock.calls.map(([args]) => args.relPath)).toEqual(['game', 'game/scene'])
   })
 
+  it('父目录确认子目录被同名文件替换时，拒绝该目录和后代的旧列举', async () => {
+    const game = AbsPath.from('/workspace/game')
+    const chapter = AbsPath.append(game, 'chapter.txt')
+    const nested = AbsPath.append(chapter, 'nested')
+    const oldChapter = createDeferred<VfsDirEntry[]>()
+    const oldNested = createDeferred<VfsDirEntry[]>()
+    vfsListDirMock
+      .mockResolvedValueOnce([createVfsEntry('chapter.txt', true)])
+      .mockReturnValueOnce(oldChapter.promise)
+      .mockReturnValueOnce(oldNested.promise)
+      .mockResolvedValueOnce([createVfsEntry('chapter.txt', false)])
+    const store = useFileStore()
+    await store.initialized
+    const chapterRead = store.getFolderContents(chapter)
+    const nestedRead = store.getFolderContents(nested)
+    await vi.waitFor(() => expect(vfsListDirMock).toHaveBeenCalledTimes(3))
+
+    store.invalidateFolderContents(game)
+    await expect(store.getFolderContents(game)).resolves.toEqual([expect.objectContaining({ path: chapter, isDir: false })])
+    const newRead = store.getFolderContents(chapter)
+    oldChapter.resolve([createVfsEntry('nested', true)])
+    oldNested.resolve([createVfsEntry('stale.txt', false)])
+
+    await Promise.all([
+      expect(newRead).rejects.toThrow('路径不是目录'),
+      expect(chapterRead).rejects.toThrow('目录已变更，读取结果已失效'),
+      expect(nestedRead).rejects.toThrow('目录已变更，读取结果已失效'),
+    ])
+    expect(vfsListDirMock).toHaveBeenCalledTimes(4)
+  })
+
   it('列举期间删除目录，即使旧列举成功也不返回其结果', async () => {
     const scene = AbsPath.from('/workspace/game/scene')
     const oldListing = createDeferred<VfsDirEntry[]>()

@@ -403,6 +403,7 @@ export const useFileStore = defineStore('file', () => {
       }
     }
 
+    discardDirectoryReads(path)
     return {
       id,
       name: entry.name,
@@ -741,8 +742,9 @@ export const useFileStore = defineStore('file', () => {
   }
 
   function discardDirectoryReads(path: AbsPath): void {
+    const prefix = path.endsWith('/') ? path : `${path}/`
     for (const readingPath of directoryReads.keys()) {
-      if (isPathWithinOrEqual(readingPath, path)) {
+      if (readingPath === path || readingPath.startsWith(prefix)) {
         directoryReads.delete(readingPath)
       }
     }
