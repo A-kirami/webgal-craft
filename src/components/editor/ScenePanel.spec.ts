@@ -195,6 +195,24 @@ describe('ScenePanel', () => {
     expect(getFolderContents.mock.calls).toEqual([[root], [chapter], [chapter]])
   })
 
+  it('键盘折叠读取失败的目录会取消定位，不会重新展开目录', async () => {
+    getFolderContents.mockResolvedValueOnce(listings.get(root) ?? []).mockRejectedValueOnce(new Error('read denied'))
+    await renderInBrowser(ScenePanel)
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    tabs.activeTab = { path: branch }
+    const retry = page.getByRole('button', { name: 'edit.fileTree.retryDirectoryLoad' })
+    await expect.element(retry).toBeVisible()
+
+    await focusChapter()
+    await userEvent.keyboard('{ArrowLeft}')
+    await expect.element(sceneRow(chapter)).toHaveAttribute('aria-expanded', 'false')
+    await expect.element(retry).not.toBeInTheDocument()
+
+    await userEvent.keyboard('{ArrowRight}')
+    await retry.click()
+    await expect.element(sceneRow(branch)).toHaveAttribute('aria-selected', 'false')
+  })
+
   it('入口徽标和诊断仅标在对应文件上，点击文件会打开标签页', async () => {
     await renderInBrowser(ScenePanel)
     const entryRow = sceneRow(start)

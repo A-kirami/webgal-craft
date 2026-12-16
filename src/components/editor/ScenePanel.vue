@@ -174,6 +174,13 @@ function handleCreate(type: 'file' | 'folder') {
   }
 }
 
+function handleDirectoriesCollapsed(paths: string[]) {
+  const target = pendingAction?.path
+  if (target && paths.some(path => target === path || target.startsWith(`${path}/`))) {
+    pendingAction = undefined
+  }
+}
+
 function handleCollapseAll() {
   pendingAction = undefined
   fileTreeRef?.collapseAll()
@@ -226,6 +233,7 @@ function handleCollapseAll() {
       :is-path-operation-disabled="isProtectedSceneEntry"
       :default-file-name-parts="{ stem: '', extension: '.txt' }"
       @expanded-change="setExpanded"
+      @directories-collapsed="handleDirectoriesCollapsed"
       @click="handleClick"
       @dblclick="handleDoubleClick"
       @auxclick="handleAuxClick"

@@ -92,6 +92,7 @@ const emit = defineEmits<{
   createFile: [item: { path: string, name: string, isDir?: boolean }]
   createFolder: [item: { path: string, name: string, isDir?: boolean }]
   expandedChange: [paths: string[]]
+  directoriesCollapsed: [paths: string[]]
 }>()
 
 const selectedItem = defineModel<T>('selectedItem')
@@ -170,6 +171,14 @@ defineExpose({
 })
 
 watch(expanded, paths => emit('expandedChange', paths), { immediate: true })
+
+function handleTreeExpandedChange(paths: string[]) {
+  const collapsed = expanded.value.filter(path => !paths.includes(path))
+  expanded.value = paths
+  if (collapsed.length > 0) {
+    emit('directoriesCollapsed', collapsed)
+  }
+}
 
 function resolveItemBadgeText(item: T): string | undefined {
   return itemBadgeText?.(item)
@@ -848,12 +857,13 @@ tryOnUnmounted(() => {
       v-if="!isLoading && (!rootLoadFailed || items.length > 0)"
       v-slot="{ flattenItems: flattenItemsSlot }"
       v-model="selectedItem"
-      ::expanded="expanded"
+      :expanded="expanded"
       :items="sortedItems"
       :get-key="getKey"
       :get-children="getItemChildren"
       selection-behavior="replace"
       class="text-13px h-full min-h-0"
+      @update:expanded="handleTreeExpandedChange"
     >
       <TooltipProvider :skip-delay-duration="0">
         <div
